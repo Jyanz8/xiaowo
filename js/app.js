@@ -1,6 +1,10 @@
 import {
   APP_NAME,
   APP_VERSION,
+  ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES,
+  ATTACHMENT_IMAGE_MAX_EDGE,
+  ATTACHMENT_IMAGE_QUALITY,
+  ATTACHMENT_MAX_PENDING,
   MAX_IMPORT_BYTES,
   MEMORY_DOC_MAX_CHARS,
   MODELS,
@@ -44,9 +48,20 @@ import {
   ApiError,
   buildPromptMessages,
   createMemoryDigest,
+  promptUsesAttachmentModel,
   streamChat,
   testConnection,
+  uploadChatFile,
 } from './api.js';
+import {
+  ATTACHMENT_ACCEPT,
+  FILE_ACCEPT,
+  IMAGE_ACCEPT,
+  attachmentPreviewLabel,
+  attachmentTitle,
+  classifyFile,
+  formatFileSize,
+} from './attachments.js';
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
 import {
@@ -105,6 +120,9 @@ const refs = {
   emptyKeyBtn: $('#empty-key-btn'),
   promptChips: $('#prompt-chips'),
   input: $('#input'),
+  btnAttach: $('#btn-attach'),
+  inputAttachments: $('#input-attachments'),
+  attachmentTray: $('#attachment-tray'),
   btnSend: $('#btn-send'),
   btnStop: $('#btn-stop'),
   dialogConversations: $('#dialog-conversations'),
@@ -165,9 +183,15 @@ const refs = {
   sourceKicker: $('#source-kicker'),
   sourceTitle: $('#source-title'),
   sourceList: $('#source-list'),
+  dialogImage: $('#dialog-image'),
+  imageViewerImg: $('#image-viewer-img'),
   dialogPhone: $('#dialog-phone'),
   phoneScreen: $('#phone-screen'),
   phoneTitle: $('#phone-title'),
+  phoneAppbar: $('#phone-appbar'),
+  phoneAppbarRight: $('#phone-appbar-right'),
+  phoneStatusTime: $('#phone-status-time'),
+  phoneClose: $('#btn-phone-close'),
   btnPhoneBack: $('#btn-phone-back'),
   toast: $('#toast'),
 };
@@ -204,6 +228,11 @@ const state = {
   phoneCountdownDraftTitle: '',
   phoneCountdownDraftPinned: false,
   momentCommentDrafts: {},
+  momentSearchOpen: false,
+  momentDraft: '',
+  pendingAttachments: [],
+  attachmentBusy: false,
+  attachmentStatus: '',
 };
 
 let toastTimer = null;
@@ -401,10 +430,14 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
   } else {
     const body = document.createElement('div');
     body.className = 'msg-body';
-    const bubble = document.createElement('div');
-    bubble.className = 'bubble';
-    bubble.textContent = message.content;
-    body.append(bubble);
+    const attachments = buildMessageAttachments(message);
+    if (attachments) body.append(attachments);
+    if (message.content && message.content.trim()) {
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = message.content;
+      body.append(bubble);
+    }
     if (anchored) {
       const note = document.createElement('div');
       note.className = 'msg-note';
@@ -506,6 +539,342 @@ function plainPreview(text) {
   }
 }
 
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Image could not be read'));
+    image.src = dataUrl;
+  });
+}
+
+async function compressImageFile(file) {
+  const original = await fileToDataUrl(file);
+  const image = await loadImageFromDataUrl(original);
+  const sourceWidth = image.naturalWidth || image.width;
+  const sourceHeight = image.naturalHeight || image.height;
+  if (!sourceWidth || !sourceHeight) throw new Error('Image has no size');
+  const ratio = Math.min(
+    1,
+    ATTACHMENT_IMAGE_MAX_EDGE / Math.max(sourceWidth, sourceHeight),
+  );
+  let width = Math.max(1, Math.round(sourceWidth * ratio));
+  let height = Math.max(1, Math.round(sourceHeight * ratio));
+  let quality =
+    file.type === 'image/png'
+      ? Math.max(0.9, ATTACHMENT_IMAGE_QUALITY)
+      : ATTACHMENT_IMAGE_QUALITY;
+  let format = 'image/webp';
+
+  const encode = (formatToUse, q) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas unavailable');
+    if (formatToUse === 'image/jpeg') {
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, width, height);
+    }
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, 0, 0, width, height);
+    return canvas.toDataURL(formatToUse, q);
+  };
+
+  let dataUrl = encode(format, quality);
+  if (!dataUrl.startsWith('data:image/webp')) {
+    format = 'image/jpeg';
+    dataUrl = encode(format, quality);
+  }
+  while (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES && quality > 0.45) {
+    quality = Math.max(0.4, quality - 0.08);
+    dataUrl = encode(format, quality);
+  }
+  while (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES && width > 512) {
+    width = Math.max(1, Math.round(width * 0.8));
+    height = Math.max(1, Math.round(height * 0.8));
+    quality = Math.max(0.55, quality);
+    dataUrl = encode(format, quality);
+  }
+  if (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES) {
+    throw new Error('Image is still too large');
+  }
+  const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
+  const mime = match ? match[1].toLowerCase() : format;
+  const base64 = dataUrl.slice(match ? match[0].length : dataUrl.indexOf(',') + 1);
+  return {
+    dataUrl,
+    mime,
+    width,
+    height,
+    size: Math.round((base64.length * 3) / 4),
+  };
+}
+
+function pickChatAttachments(mode = 'all') {
+  if (!refs.inputAttachments) return;
+  if (state.streaming || state.attachmentBusy) return;
+  refs.inputAttachments.accept =
+    mode === 'image' ? IMAGE_ACCEPT : mode === 'file' ? FILE_ACCEPT : ATTACHMENT_ACCEPT;
+  refs.inputAttachments.value = '';
+  refs.inputAttachments.click();
+}
+
+async function handleAttachmentSelection(event) {
+  const fileList = event.target.files ? Array.from(event.target.files) : [];
+  event.target.value = '';
+  if (!fileList.length || state.attachmentBusy) return;
+  const remaining = Math.max(0, ATTACHMENT_MAX_PENDING - state.pendingAttachments.length);
+  if (remaining <= 0) {
+    showToast(`一次最多带 ${ATTACHMENT_MAX_PENDING} 个附件`);
+    return;
+  }
+  const chosen = fileList.slice(0, remaining);
+  if (fileList.length > chosen.length) {
+    showToast(`一次最多带 ${ATTACHMENT_MAX_PENDING} 个附件，多出来的没加`);
+  }
+  state.attachmentBusy = true;
+  state.attachmentStatus = '正在准备附件…';
+  renderAttachmentTray();
+  updateComposer();
+  const problems = [];
+  try {
+    for (const file of chosen) {
+      const info = classifyFile(file);
+      if (!info) {
+        problems.push(`${file.name} 这个格式还传不了`);
+        continue;
+      }
+      if (file.size > info.maxBytes) {
+        problems.push(`${file.name} 太大了`);
+        continue;
+      }
+      if (info.kind === 'image') {
+        try {
+          const compressed = await compressImageFile(file);
+          state.pendingAttachments.push({
+            id: newId(),
+            kind: 'image',
+            name: file.name || '图片',
+            mime: compressed.mime,
+            size: compressed.size,
+            width: compressed.width,
+            height: compressed.height,
+            dataUrl: compressed.dataUrl,
+          });
+        } catch (error) {
+          console.warn('Could not compress image attachment', error);
+          problems.push(`${file.name} 图片读不出来`);
+        }
+      } else {
+        state.pendingAttachments.push({
+          id: newId(),
+          kind: 'file',
+          name: file.name || '文件',
+          mime: file.type || '',
+          size: file.size,
+          file,
+          purpose: info.purpose,
+          fileId: '',
+        });
+      }
+    }
+  } finally {
+    state.attachmentBusy = false;
+    state.attachmentStatus = '';
+    renderAttachmentTray();
+    updateComposer();
+    if (problems.length) {
+      showToast(problems.length > 1 ? `${problems[0]}；还有 ${problems.length - 1} 个没加上` : problems[0]);
+    }
+    refs.input.focus({ preventScroll: true });
+  }
+}
+
+function removePendingAttachment(id) {
+  if (state.attachmentBusy) return;
+  state.pendingAttachments = state.pendingAttachments.filter((item) => item.id !== id);
+  renderAttachmentTray();
+  updateComposer();
+}
+
+function clearPendingAttachments() {
+  state.pendingAttachments = [];
+  state.attachmentStatus = '';
+  renderAttachmentTray();
+  updateComposer();
+}
+
+function renderAttachmentTray() {
+  const tray = refs.attachmentTray;
+  if (!tray) return;
+  tray.replaceChildren();
+  const hasAttachments = state.pendingAttachments.length > 0;
+  tray.hidden = !hasAttachments && !state.attachmentStatus;
+  if (tray.hidden) return;
+
+  if (hasAttachments) {
+    const strip = makeNode('div', 'attachment-strip');
+    for (const attachment of state.pendingAttachments) {
+      const chip = makeNode('div', 'attachment-chip');
+      chip.dataset.attachmentId = attachment.id;
+      if (attachment.kind === 'image') {
+        const image = document.createElement('img');
+        image.className = 'attachment-chip-image';
+        image.src = attachment.dataUrl;
+        image.alt = attachment.name || '图片';
+        image.draggable = false;
+        chip.append(image);
+      } else {
+        const icon = makeNode('span', 'attachment-chip-file-icon');
+        applyIcon(icon, 'file');
+        const text = makeNode('div', 'attachment-chip-text');
+        text.append(
+          makeNode('span', 'attachment-chip-name', attachment.name),
+          makeNode('span', 'attachment-chip-size', formatFileSize(attachment.size)),
+        );
+        chip.append(icon, text);
+      }
+      const remove = makeNode('button', 'attachment-remove');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `移除 ${attachment.name || '附件'}`);
+      if (state.attachmentBusy) remove.disabled = true;
+      applyIcon(remove, 'close');
+      remove.addEventListener('click', () => removePendingAttachment(attachment.id));
+      chip.append(remove);
+      strip.append(chip);
+    }
+    tray.append(strip);
+  }
+
+  let noteText = state.attachmentStatus;
+  if (!noteText) {
+    const notes = [];
+    const hasFiles = state.pendingAttachments.some((item) => item.kind === 'file');
+    if (hasFiles) notes.push('文档会先上传到 DeepSeek 解析，按页计费。');
+    if (hasAttachments && state.settings.model !== 'deepseek-flash') {
+      notes.push('带附件的这一轮会用 DeepSeek Flash 回复。');
+    }
+    if (state.offline) notes.push('现在没网，联网后才能发。');
+    noteText = notes.join(' ');
+  }
+  if (noteText) tray.append(makeNode('div', 'attachment-note', noteText));
+}
+
+async function uploadPendingDocuments() {
+  const documents = state.pendingAttachments.filter((item) => item.kind === 'file' && !item.fileId);
+  if (!documents.length) return true;
+  const apiKey = state.settings.apiKey.trim();
+  if (!apiKey) {
+    showToast('先填 API key');
+    return false;
+  }
+  for (const attachment of documents) {
+    if (!attachment.file) {
+      showToast(`${attachment.name} 需要重新选一下`);
+      return false;
+    }
+    state.attachmentStatus = `正在上传：${attachment.name}`;
+    renderAttachmentTray();
+    try {
+      const uploaded = await uploadChatFile({
+        apiKey,
+        file: attachment.file,
+        purpose: attachment.purpose,
+      });
+      attachment.fileId = uploaded.id;
+      if (typeof uploaded.purpose === 'string') attachment.purpose = uploaded.purpose;
+      delete attachment.file;
+    } catch (error) {
+      state.attachmentStatus = '';
+      const message =
+        error instanceof ApiError ? error.message : '文件没传上去，等会儿再试。';
+      showToast(message);
+      renderAttachmentTray();
+      return false;
+    }
+  }
+  state.attachmentStatus = '';
+  return true;
+}
+
+function messagePreviewText(message) {
+  if (!message) return '';
+  const content = typeof message.content === 'string' ? message.content : '';
+  const labels = attachmentPreviewLabel(message.attachments);
+  return [content, labels].filter(Boolean).join(' ');
+}
+
+function messageAnchorText(message) {
+  const content = message && typeof message.content === 'string' ? message.content.trim() : '';
+  if (content) return content;
+  const labels = message && message.attachments ? attachmentPreviewLabel(message.attachments) : '';
+  return labels || '附件';
+}
+
+function openImagePreview(dataUrl, name) {
+  if (!refs.dialogImage || !refs.imageViewerImg || !dataUrl) return;
+  refs.imageViewerImg.src = dataUrl;
+  refs.imageViewerImg.alt = name || '图片';
+  if (!refs.dialogImage.open) refs.dialogImage.showModal();
+}
+
+function buildMessageAttachments(message) {
+  const attachments =
+    message && message.role === 'user' && Array.isArray(message.attachments)
+      ? message.attachments
+      : [];
+  if (!attachments.length) return null;
+  const container = makeNode('div', 'msg-attachments');
+  const images = attachments.filter((item) => item && item.kind === 'image' && item.dataUrl);
+  const files = attachments.filter((item) => item && item.kind === 'file');
+  if (images.length) {
+    const grid = makeNode('div', 'msg-image-grid');
+    if (images.length === 1) grid.classList.add('single');
+    for (const image of images) {
+      const button = makeNode('button', 'msg-image-button');
+      button.type = 'button';
+      button.setAttribute('aria-label', `查看图片：${image.name || '图片'}`);
+      const img = document.createElement('img');
+      img.className = 'msg-image';
+      img.src = image.dataUrl;
+      img.alt = image.name || '图片';
+      img.loading = 'lazy';
+      img.draggable = false;
+      button.append(img);
+      button.addEventListener('click', () => openImagePreview(image.dataUrl, image.name));
+      grid.append(button);
+    }
+    container.append(grid);
+  }
+  if (files.length) {
+    const list = makeNode('div', 'msg-file-list');
+    for (const file of files) {
+      const chip = makeNode('div', 'msg-file');
+      const icon = makeNode('span', 'msg-file-icon');
+      applyIcon(icon, 'file');
+      chip.append(
+        icon,
+        makeNode('span', 'msg-file-name', file.name || '文件'),
+        makeNode('span', 'msg-file-size', formatFileSize(file.size)),
+      );
+      list.append(chip);
+    }
+    container.append(list);
+  }
+  return container;
+}
+
 function scrollToBottom(force = false) {
   if (!force && !state.stickToBottom) return;
   refs.chatScroll.scrollTop = refs.chatScroll.scrollHeight;
@@ -556,10 +925,13 @@ function renderChat({ scroll = false } = {}) {
 
 function updateComposer() {
   const hasText = refs.input.value.trim().length > 0;
+  const hasAttachments = state.pendingAttachments.length > 0;
   const streaming = Boolean(state.streaming);
   refs.btnSend.hidden = streaming;
   refs.btnStop.hidden = !streaming;
-  refs.btnSend.disabled = streaming || state.offline || !hasText;
+  refs.btnSend.disabled =
+    streaming || state.offline || state.attachmentBusy || (!hasText && !hasAttachments);
+  if (refs.btnAttach) refs.btnAttach.disabled = streaming || state.attachmentBusy;
   refs.btnMenu.disabled = streaming;
   refs.btnNewChat.disabled = streaming;
 }
@@ -602,11 +974,14 @@ function chooseInitialConversation() {
 function startNewChat({ focus = true, render = true } = {}) {
   if (state.streaming) return;
   state.error = null;
+  state.pendingAttachments = [];
+  state.attachmentStatus = '';
   state.current = createEmptyConversation();
   state.currentPersisted = false;
   state.stickToBottom = true;
   setActiveConversationId(null);
   if (render) {
+    renderAttachmentTray();
     updateHeader();
     renderChat();
     updateComposer();
@@ -621,11 +996,14 @@ function selectConversation(id, { closeDialog = false } = {}) {
   const conversation = state.conversations.find((item) => item.id === id);
   if (!conversation) return;
   state.error = null;
+  state.pendingAttachments = [];
+  state.attachmentStatus = '';
   state.current = conversation;
   state.currentPersisted = true;
   state.stickToBottom = true;
   setActiveConversationId(conversation.id);
   if (closeDialog && refs.dialogConversations.open) refs.dialogConversations.close();
+  renderAttachmentTray();
   updateHeader();
   renderChat();
   updateComposer();
@@ -1319,9 +1697,16 @@ function openPhone() {
   if (!refs.dialogPhone) return;
   if (!refs.dialogPhone.open) {
     state.phoneView = 'home';
+    state.momentSearchOpen = false;
     refs.dialogPhone.showModal();
   }
   renderPhone();
+}
+
+function updatePhoneStatusTime() {
+  if (!refs.phoneStatusTime) return;
+  const now = new Date();
+  refs.phoneStatusTime.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
 function renderPhone() {
@@ -1329,15 +1714,21 @@ function renderPhone() {
   const titles = {
     home: '小手机',
     moments: '朋友圈',
+    compose: '发表',
     calendar: '日历',
     countdowns: '倒计时',
   };
   if (!titles[state.phoneView]) state.phoneView = 'home';
-  refs.phoneTitle.textContent = titles[state.phoneView];
-  refs.btnPhoneBack.hidden = state.phoneView === 'home';
+  updatePhoneStatusTime();
+  if (refs.phoneAppbar) refs.phoneAppbar.hidden = state.phoneView === 'home';
+  if (refs.phoneTitle) refs.phoneTitle.textContent = titles[state.phoneView];
+  if (refs.phoneAppbarRight) refs.phoneAppbarRight.replaceChildren();
+  refs.phoneScreen.dataset.view = state.phoneView;
   refs.phoneScreen.replaceChildren();
   if (state.phoneView === 'moments') {
     renderMomentsView();
+  } else if (state.phoneView === 'compose') {
+    renderMomentComposeView();
   } else if (state.phoneView === 'calendar') {
     renderCalendarView();
   } else if (state.phoneView === 'countdowns') {
@@ -1372,17 +1763,144 @@ function compareCountdownsForDisplay(left, right) {
   return String(right.date).localeCompare(String(left.date));
 }
 
+function openPhoneApp(appId) {
+  if (appId === 'moments') {
+    state.momentSearch = '';
+    state.momentSearchOpen = false;
+  }
+  if (appId === 'calendar') {
+    const selected = parseLocalDateOnly(state.phoneCalendarSelected);
+    if (!selected) state.phoneCalendarSelected = localDateOnly();
+    const chosen = parseLocalDateOnly(state.phoneCalendarSelected);
+    if (chosen) {
+      state.phoneCalendarYear = chosen.getFullYear();
+      state.phoneCalendarMonth = chosen.getMonth();
+    }
+  }
+  if (appId === 'countdowns') {
+    state.phoneCountdownDraftTitle = '';
+    state.phoneCountdownDraftPinned = false;
+    state.phoneCountdownDraftDate = localDateOnly();
+  }
+  state.phoneView = appId;
+  renderPhone();
+}
+
+function closePhoneToChat() {
+  if (refs.dialogPhone.open) refs.dialogPhone.close();
+  requestAnimationFrame(() => refs.input.focus({ preventScroll: true }));
+}
+
+function closePhoneAndPick(mode) {
+  if (refs.dialogPhone.open) refs.dialogPhone.close();
+  pickChatAttachments(mode);
+}
+
+function buildMomentAvatar(author, extraClass = '') {
+  const wrap = makeNode(
+    'span',
+    `moment-avatar ${author === 'assistant' ? 'is-ai' : 'is-user'}${extraClass ? ` ${extraClass}` : ''}`,
+  );
+  if (author === 'assistant') {
+    const image = document.createElement('img');
+    image.src = './icons/avatar.png';
+    image.alt = '';
+    image.draggable = false;
+    wrap.append(image);
+  } else {
+    wrap.append(makeNode('span', 'moment-avatar-you', '你'));
+  }
+  return wrap;
+}
+
 function renderPhoneHome() {
   const screen = refs.phoneScreen;
   const home = makeNode('div', 'phone-home');
+  const content = makeNode('div', 'phone-home-content');
   const now = new Date();
   const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
-  const top = makeNode('div', 'phone-home-top');
-  top.append(
-    makeNode('div', 'phone-home-date', `${now.getMonth() + 1}月${now.getDate()}日 · 星期${weekdays[now.getDay()]}`),
-    makeNode('h1', 'phone-home-title', '今天的小手机'),
+  const timeText = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const hero = makeNode('div', 'phone-home-hero');
+  hero.append(
+    makeNode('div', 'phone-home-time', timeText),
+    makeNode(
+      'div',
+      'phone-home-date',
+      `${now.getMonth() + 1}月${now.getDate()}日 · 星期${weekdays[now.getDay()]}`,
+    ),
+    makeNode('div', 'phone-home-greeting', '今天也在这里'),
   );
-  home.append(top);
+  content.append(hero);
+
+  const latest = [...state.moments].sort(
+    (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''),
+  )[0];
+  const momentWidget = makeNode('button', 'phone-widget phone-moment-widget');
+  momentWidget.type = 'button';
+  momentWidget.append(
+    (() => {
+      const head = makeNode('div', 'phone-widget-head');
+      head.append(
+        makeNode('span', 'phone-widget-label', '朋友圈'),
+        makeNode('span', 'phone-widget-more', '最新'),
+      );
+      return head;
+    })(),
+  );
+  if (latest) {
+    const row = makeNode('div', 'phone-widget-moment');
+    row.append(buildMomentAvatar(latest.author, 'phone-widget-avatar'));
+    const body = makeNode('div', 'phone-widget-moment-body');
+    const name = latest.author === 'assistant' ? customName(state.settings.aiName) || '它' : '你';
+    body.append(
+      makeNode('span', 'phone-widget-moment-author', name),
+      makeNode(
+        'span',
+        'phone-widget-moment-text',
+        clampText(latest.text || attachmentPreviewLabel(latest.attachments) || '…', 42),
+      ),
+    );
+    row.append(body);
+    momentWidget.append(row);
+  } else {
+    momentWidget.append(makeNode('div', 'phone-widget-empty', '朋友圈还空着，等第一条。'));
+  }
+  momentWidget.addEventListener('click', () => openPhoneApp('moments'));
+  content.append(momentWidget);
+
+  const pinned = [...state.countdowns]
+    .filter((item) => item && item.pinned)
+    .sort(compareCountdownsForDisplay)
+    .slice(0, 2);
+  const countdownWidget = makeNode('div', 'phone-widget phone-countdown-widget');
+  const countdownHead = makeNode('div', 'phone-widget-head');
+  countdownHead.append(
+    makeNode('span', 'phone-widget-label', '桌面卡片'),
+    makeNode('span', 'phone-widget-more', pinned.length ? `${pinned.length} 个` : ''),
+  );
+  countdownWidget.append(countdownHead);
+  if (pinned.length) {
+    for (const item of pinned) {
+      const row = makeNode('button', 'desktop-card');
+      row.type = 'button';
+      row.append(
+        makeNode('span', 'desktop-card-title', item.title),
+        makeNode(
+          'span',
+          'desktop-card-date',
+          `${item.date} · ${countdownDaysLabel(item.date)}`,
+        ),
+      );
+      row.addEventListener('click', () => openPhoneApp('countdowns'));
+      countdownWidget.append(row);
+    }
+  } else {
+    const empty = makeNode('button', 'phone-widget-empty-button', '把重要日子钉到桌面');
+    empty.type = 'button';
+    empty.addEventListener('click', () => openPhoneApp('countdowns'));
+    countdownWidget.append(empty);
+  }
+  content.append(countdownWidget);
 
   const grid = makeNode('div', 'phone-app-grid');
   for (const app of PHONE_APPS) {
@@ -1392,53 +1910,33 @@ function renderPhoneHome() {
     const icon = makeNode('span', 'phone-app-icon');
     applyIcon(icon, app.icon);
     button.append(icon, makeNode('span', 'phone-app-label', app.label));
-    button.addEventListener('click', () => {
-      if (app.id === 'moments') state.momentSearch = '';
-      if (app.id === 'calendar') {
-        const selected = parseLocalDateOnly(state.phoneCalendarSelected);
-        if (!selected) state.phoneCalendarSelected = localDateOnly();
-        const chosen = parseLocalDateOnly(state.phoneCalendarSelected);
-        if (chosen) {
-          state.phoneCalendarYear = chosen.getFullYear();
-          state.phoneCalendarMonth = chosen.getMonth();
-        }
-      }
-      if (app.id === 'countdowns') {
-        state.phoneCountdownDraftTitle = '';
-        state.phoneCountdownDraftPinned = false;
-        state.phoneCountdownDraftDate = localDateOnly();
-      }
-      state.phoneView = app.id;
-      renderPhone();
-    });
+    button.addEventListener('click', () => openPhoneApp(app.id));
     grid.append(button);
   }
-  home.append(grid);
+  content.append(grid);
 
-  const pinned = [...state.countdowns]
-    .filter((item) => item && item.pinned)
-    .sort(compareCountdownsForDisplay)
-    .slice(0, 3);
-  const cardSection = makeNode('div', 'phone-home-cards');
-  cardSection.append(makeNode('div', 'phone-home-cards-title', '桌面卡片'));
-  if (!pinned.length) {
-    cardSection.append(phoneEmpty('把重要的倒计时钉到桌面，它会出现在这里。'));
-  } else {
-    for (const item of pinned) {
-      const card = makeNode('button', 'desktop-card');
-      card.type = 'button';
-      card.append(
-        makeNode('div', 'desktop-card-title', item.title),
-        makeNode('div', 'desktop-card-date', `${item.date} · ${countdownDaysLabel(item.date)}`),
-      );
-      card.addEventListener('click', () => {
-        state.phoneView = 'countdowns';
-        renderPhone();
-      });
-      cardSection.append(card);
-    }
-  }
-  home.append(cardSection);
+  const dots = makeNode('div', 'phone-page-dots');
+  dots.append(makeNode('span', 'phone-page-dot is-active'));
+  content.append(dots);
+  home.append(content);
+
+  const dock = makeNode('div', 'phone-dock');
+  const dockItem = (label, iconName, handler) => {
+    const button = makeNode('button', 'phone-dock-app');
+    button.type = 'button';
+    const icon = makeNode('span', 'phone-dock-icon');
+    applyIcon(icon, iconName);
+    button.append(icon, makeNode('span', 'phone-dock-label', label));
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', handler);
+    return button;
+  };
+  dock.append(
+    dockItem('聊天', 'chat', closePhoneToChat),
+    dockItem('照片', 'moments', () => closePhoneAndPick('image')),
+    dockItem('文件', 'folder', () => closePhoneAndPick('file')),
+  );
+  home.append(dock);
   screen.append(home);
 }
 
@@ -1453,20 +1951,62 @@ function momentMatchesSearch(moment, query) {
 
 function renderMomentsView() {
   const screen = refs.phoneScreen;
-  const search = makeNode('input', 'text-input phone-search');
-  search.id = 'phone-moment-search';
-  search.type = 'search';
-  search.placeholder = '搜朋友圈…';
-  search.value = state.momentSearch;
-  search.setAttribute('aria-label', '搜索朋友圈');
-  search.addEventListener('input', () => {
-    state.momentSearch = search.value;
-    renderMomentList();
-  });
-  screen.append(search);
+  const wrapper = makeNode('div', 'phone-moments');
 
-  const toggleRow = makeNode('label', 'phone-toggle-row');
-  toggleRow.append(makeNode('span', '', '我发朋友圈后，它自动留言'));
+  const cover = makeNode('div', 'phone-moment-cover');
+  const coverActions = makeNode('div', 'moment-cover-actions');
+  const searchButton = makeNode('button', 'moment-cover-button');
+  searchButton.id = 'btn-moment-search';
+  searchButton.type = 'button';
+  searchButton.setAttribute('aria-label', '搜索朋友圈');
+  if (state.momentSearchOpen) searchButton.classList.add('is-active');
+  applyIcon(searchButton, 'search');
+  searchButton.addEventListener('click', () => {
+    state.momentSearchOpen = !state.momentSearchOpen;
+    if (!state.momentSearchOpen) state.momentSearch = '';
+    renderPhone();
+    if (state.momentSearchOpen) {
+      requestAnimationFrame(() => document.getElementById('phone-moment-search')?.focus());
+    }
+  });
+  const composeButton = makeNode('button', 'moment-cover-button');
+  composeButton.id = 'btn-moment-compose';
+  composeButton.type = 'button';
+  composeButton.setAttribute('aria-label', '发表');
+  applyIcon(composeButton, 'camera');
+  composeButton.addEventListener('click', () => {
+    state.phoneView = 'compose';
+    renderPhone();
+  });
+  coverActions.append(searchButton, composeButton);
+  cover.append(coverActions);
+  const people = makeNode('div', 'moment-cover-people');
+  people.append(
+    buildMomentAvatar('user', 'moment-cover-avatar'),
+    buildMomentAvatar('assistant', 'moment-cover-avatar'),
+    makeNode('span', 'moment-cover-name', '我们'),
+  );
+  cover.append(people);
+  wrapper.append(cover);
+
+  if (state.momentSearchOpen || state.momentSearch) {
+    const searchBar = makeNode('div', 'moment-search-bar');
+    const search = makeNode('input', 'text-input phone-search');
+    search.id = 'phone-moment-search';
+    search.type = 'search';
+    search.placeholder = '搜朋友圈…';
+    search.value = state.momentSearch;
+    search.setAttribute('aria-label', '搜索朋友圈');
+    search.addEventListener('input', () => {
+      state.momentSearch = search.value;
+      renderMomentList();
+    });
+    searchBar.append(search);
+    wrapper.append(searchBar);
+  }
+
+  const toggleRow = makeNode('label', 'moment-auto-row');
+  toggleRow.append(makeNode('span', '', '我发完动态，它自动留言'));
   const toggle = makeNode('input', 'phone-toggle');
   toggle.id = 'phone-moment-auto-reply';
   toggle.type = 'checkbox';
@@ -1478,34 +2018,58 @@ function renderMomentsView() {
     if (toggle.checked) resumePendingMomentReplies();
   });
   toggleRow.append(toggle);
-  screen.append(toggleRow);
-
-  const composer = makeNode('div', 'phone-composer');
-  const textarea = makeNode('textarea', 'text-input phone-moment-input');
-  textarea.id = 'phone-moment-input';
-  textarea.rows = 3;
-  textarea.maxLength = 2000;
-  textarea.placeholder = '此刻想说什么…';
-  textarea.setAttribute('aria-label', '写一条朋友圈');
-  const postButton = makeNode('button', 'primary-btn phone-post-btn', '发一条');
-  postButton.id = 'phone-post-btn';
-  postButton.type = 'button';
-  postButton.addEventListener('click', () => {
-    const text = textarea.value.trim();
-    if (!text) {
-      showToast('写点什么再发');
-      return;
-    }
-    textarea.value = '';
-    postUserMoment(text);
-  });
-  composer.append(textarea, postButton);
-  screen.append(composer);
-
+  wrapper.append(toggleRow);
   const list = makeNode('div', 'phone-moment-list');
   list.id = 'phone-moment-list';
-  screen.append(list);
+  wrapper.append(list);
+  screen.append(wrapper);
   renderMomentList();
+}
+
+function renderMomentComposeView() {
+  const screen = refs.phoneScreen;
+  const wrapper = makeNode('div', 'phone-compose');
+  const textarea = makeNode('textarea', 'phone-compose-input');
+  textarea.id = 'phone-moment-input';
+  textarea.rows = 7;
+  textarea.maxLength = 2000;
+  textarea.placeholder = '这一刻的想法…';
+  textarea.setAttribute('aria-label', '写一条朋友圈');
+  textarea.value = state.momentDraft;
+  const publish = makeNode('button', 'phone-appbar-publish', '发表');
+  publish.id = 'phone-post-btn';
+  publish.type = 'button';
+  publish.disabled = !state.momentDraft.trim();
+  textarea.addEventListener('input', () => {
+    state.momentDraft = textarea.value;
+    publish.disabled = !state.momentDraft.trim();
+  });
+  const tip = makeNode(
+    'div',
+    'phone-compose-tip',
+    state.settings.momentAutoReply
+      ? '发完它就能在朋友圈看到，也会来留言。'
+      : '发完它就能在朋友圈看到。',
+  );
+  publish.addEventListener('click', async () => {
+    const text = state.momentDraft.trim();
+    if (!text) return;
+    publish.disabled = true;
+    const ok = await postUserMoment(text);
+    if (!ok) {
+      publish.disabled = false;
+      return;
+    }
+    state.momentDraft = '';
+    state.momentSearch = '';
+    state.momentSearchOpen = false;
+    state.phoneView = 'moments';
+    renderPhone();
+  });
+  wrapper.append(textarea, tip);
+  screen.append(wrapper);
+  if (refs.phoneAppbarRight) refs.phoneAppbarRight.append(publish);
+  requestAnimationFrame(() => textarea.focus());
 }
 
 function renderMomentList() {
@@ -1518,7 +2082,11 @@ function renderMomentList() {
     .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
   list.replaceChildren();
   if (!moments.length) {
-    list.append(phoneEmpty(query ? '没有找到相关的朋友圈。' : '还没有朋友圈。发一条，或者等它自己冒个泡。'));
+    list.append(
+      phoneEmpty(
+        query ? '没有找到相关的动态。' : '还没有动态，点封面右上角的相机发一条。',
+      ),
+    );
     return;
   }
   for (const moment of moments) {
@@ -1527,40 +2095,61 @@ function renderMomentList() {
 }
 
 function buildMomentCard(moment) {
-  const card = makeNode('article', 'phone-moment');
+  const card = makeNode('article', 'moment-entry');
   card.dataset.momentId = moment.id;
-  const head = makeNode('div', 'phone-moment-head');
-  head.append(
-    makeNode('span', 'phone-moment-author', moment.author === 'assistant' ? '它' : '你'),
-    makeNode('span', 'phone-moment-time', formatRelativeTime(moment.createdAt)),
+  const avatar = buildMomentAvatar(moment.author, 'moment-entry-avatar');
+  const main = makeNode('div', 'moment-entry-main');
+  const authorName =
+    moment.author === 'assistant' ? customName(state.settings.aiName) || '它' : '你';
+  main.append(
+    makeNode('div', 'moment-name', authorName),
+    makeNode('div', 'moment-text', moment.text),
   );
-  card.append(head, makeNode('div', 'phone-moment-text', moment.text));
+  const meta = makeNode('div', 'moment-meta');
+  meta.append(makeNode('span', 'moment-time', formatRelativeTime(moment.createdAt)));
+  main.append(meta);
 
-  const comments = makeNode('div', 'phone-comments');
-  for (const comment of moment.comments || []) {
-    const row = makeNode('div', 'phone-comment');
-    row.append(
-      makeNode('span', 'phone-comment-author', comment.author === 'assistant' ? '它' : '你'),
-      makeNode('span', 'phone-comment-text', comment.text),
-    );
-    comments.append(row);
+  const commentList = Array.isArray(moment.comments) ? moment.comments : [];
+  if (commentList.length || moment.awaitingAutoReply) {
+    const commentsBox = makeNode('div', 'moment-comment-box');
+    for (const comment of commentList) {
+      const row = makeNode('div', 'moment-comment');
+      const name =
+        comment.author === 'assistant' ? customName(state.settings.aiName) || '它' : '你';
+      row.append(
+        makeNode(
+          'span',
+          `moment-comment-name ${comment.author === 'assistant' ? 'is-ai' : 'is-user'}`,
+          `${name}：`,
+        ),
+        makeNode('span', 'moment-comment-text', comment.text),
+      );
+      commentsBox.append(row);
+    }
+    if (moment.awaitingAutoReply) {
+      commentsBox.append(
+        makeNode('div', 'moment-comment moment-comment-pending', '它正在想怎么留言…'),
+      );
+    }
+    main.append(commentsBox);
   }
-  if (moment.awaitingAutoReply) {
-    comments.append(makeNode('div', 'phone-comment phone-comment-pending', '它正在想怎么留言…'));
-  }
-  card.append(comments);
 
-  const form = makeNode('div', 'phone-comment-form');
-  const input = makeNode('input', 'text-input phone-comment-input');
+  const details = document.createElement('details');
+  details.className = 'moment-comment-details';
+  const summary = document.createElement('summary');
+  summary.textContent = '留言';
+  details.append(summary);
+  const form = makeNode('div', 'moment-comment-form');
+  const input = makeNode('input', 'text-input moment-comment-input');
   input.type = 'text';
   input.maxLength = 1000;
-  input.placeholder = '留句话…';
+  input.placeholder = '写句留言…';
   input.setAttribute('aria-label', '留言');
   input.value = state.momentCommentDrafts[moment.id] || '';
   input.addEventListener('input', () => {
     state.momentCommentDrafts[moment.id] = input.value;
   });
-  const send = makeNode('button', 'small-btn phone-comment-send', '留言');
+  const send = makeNode('button', 'small-btn moment-comment-send', '发送');
   send.type = 'button';
   send.addEventListener('click', () => {
     const text = input.value.trim();
@@ -1568,7 +2157,12 @@ function buildMomentCard(moment) {
     addMomentComment(moment.id, text);
   });
   form.append(input, send);
-  card.append(form);
+  details.append(form);
+  details.addEventListener('toggle', () => {
+    if (details.open) input.focus();
+  });
+  main.append(details);
+  card.append(avatar, main);
   return card;
 }
 
@@ -1587,11 +2181,12 @@ async function postUserMoment(text) {
   } catch (error) {
     console.error('Could not post moment', error);
     showToast('没发出去，稍后再试');
-    return;
+    return false;
   }
   state.moments.unshift(moment);
   renderMomentList();
   if (moment.awaitingAutoReply) queueMomentReply(moment.id);
+  return true;
 }
 
 async function addMomentComment(momentId, text) {
@@ -2193,7 +2788,7 @@ function renderConversationList() {
     preview.className = 'conv-preview';
     const last = conversation.messages[conversation.messages.length - 1];
     preview.textContent = last
-      ? clampText(plainPreview(last.content), 64)
+      ? clampText(plainPreview(messagePreviewText(last)), 64)
       : '还没有消息';
     main.append(titleRow, preview);
     main.addEventListener('click', () => {
@@ -2436,7 +3031,7 @@ async function pinMessage(message) {
   }
   const anchor = {
     id: newId(),
-    text: message.content,
+    text: messageAnchorText(message),
     role: message.role,
     conversationId: conversation.id,
     conversationTitle: conversation.title || '新对话',
@@ -2502,13 +3097,13 @@ async function retryLast() {
 }
 
 async function sendMessage() {
-  if (state.streaming) return;
+  if (state.streaming || state.attachmentBusy) return;
   if (state.offline) {
     showToast('现在没网，等联网再发');
     return;
   }
-  const text = refs.input.value.trim();
-  if (!text) return;
+  const hasAttachments = state.pendingAttachments.length > 0;
+  if (!refs.input.value.trim() && !hasAttachments) return;
   if (!state.settings.apiKey.trim()) {
     openSettings({ focusKey: true });
     return;
@@ -2517,6 +3112,55 @@ async function sendMessage() {
     state.current = createEmptyConversation();
     state.currentPersisted = false;
   }
+  state.attachmentBusy = true;
+  updateComposer();
+  let uploaded = false;
+  try {
+    uploaded = await uploadPendingDocuments();
+  } catch (error) {
+    console.error('Could not upload attachment', error);
+    state.attachmentStatus = '';
+    showToast('文件没传上去，等会儿再试。');
+    uploaded = false;
+  }
+  if (!uploaded) {
+    state.attachmentBusy = false;
+    renderAttachmentTray();
+    updateComposer();
+    return;
+  }
+
+  const text = refs.input.value.trim();
+  const pending = state.pendingAttachments;
+  if (!text && !pending.length) {
+    state.attachmentBusy = false;
+    renderAttachmentTray();
+    updateComposer();
+    return;
+  }
+  const attachments = pending.map((attachment) => {
+    if (attachment.kind === 'image') {
+      return {
+        id: attachment.id,
+        kind: 'image',
+        name: attachment.name,
+        mime: attachment.mime,
+        size: attachment.size,
+        width: attachment.width,
+        height: attachment.height,
+        dataUrl: attachment.dataUrl,
+      };
+    }
+    return {
+      id: attachment.id,
+      kind: 'file',
+      name: attachment.name,
+      mime: attachment.mime,
+      size: attachment.size,
+      fileId: attachment.fileId,
+      purpose: attachment.purpose,
+    };
+  });
   const conversation = state.current;
   const userMessage = {
     id: newId(),
@@ -2524,21 +3168,27 @@ async function sendMessage() {
     content: text,
     createdAt: nowIso(),
   };
+  if (attachments.length) userMessage.attachments = attachments;
   conversation.messages.push(userMessage);
+  const titleSource = text || attachmentTitle(attachments);
   const wasPersisted = state.currentPersisted;
   if (!wasPersisted) {
-    conversation.title = titleFromText(text);
+    conversation.title = titleFromText(titleSource);
     conversation.createdAt = conversation.createdAt || nowIso();
     setActiveConversationFor(conversation);
   } else if (!conversation.title || conversation.title === '新对话') {
-    conversation.title = titleFromText(text);
+    conversation.title = titleFromText(titleSource);
   }
   conversation.updatedAt = nowIso();
   sortConversations();
   state.error = null;
+  state.pendingAttachments = [];
+  state.attachmentStatus = '';
+  state.attachmentBusy = false;
   refs.input.value = '';
   resetInputHeight();
   autoGrowInput();
+  renderAttachmentTray();
   updateHeader();
   updateComposer();
   refs.input.focus({ preventScroll: true });
@@ -2560,7 +3210,6 @@ async function generateReply(conversation) {
   if (state.current && conversation.id !== state.current.id) return;
 
   state.error = null;
-  const modelUsed = state.settings.model;
   const unsummarizedMessages = getUnsummarizedMessages(conversation);
   const recentMessages = selectRecentMessages(unsummarizedMessages);
   const excludedMessageIds = new Set(recentMessages.map((message) => message.id));
@@ -2590,6 +3239,14 @@ async function generateReply(conversation) {
     messages: recentMessages,
     systemTail: buildActionPrompt(today),
   });
+  const usesAttachmentModel = promptUsesAttachmentModel(promptMessages);
+  const modelUsed = usesAttachmentModel ? 'deepseek-flash' : state.settings.model;
+  if (usesAttachmentModel && state.settings.model !== 'deepseek-flash') {
+    const lastUserMessage = [...recentMessages].reverse().find((message) => message.role === 'user');
+    if (lastUserMessage && Array.isArray(lastUserMessage.attachments) && lastUserMessage.attachments.length) {
+      showToast('图片/文件这一轮会用 DeepSeek Flash 理解');
+    }
+  }
   const controller = new AbortController();
   state.streaming = {
     conversationId: conversation.id,
@@ -3047,6 +3704,9 @@ async function handleImportFile(event) {
   }
   state.memoryGeneration += 1;
   state.phoneGeneration += 1;
+  state.pendingAttachments = [];
+  state.attachmentStatus = '';
+  renderAttachmentTray();
   sortConversations();
   state.settings = {
     ...state.settings,
@@ -3138,9 +3798,11 @@ function bindEvents() {
   refs.btnMemory.addEventListener('click', () => openMemory());
   refs.btnPhone.addEventListener('click', () => openPhone());
   refs.btnPhoneBack.addEventListener('click', () => {
-    state.phoneView = 'home';
+    state.phoneView = state.phoneView === 'compose' ? 'moments' : 'home';
     renderPhone();
   });
+  refs.btnAttach.addEventListener('click', () => pickChatAttachments('all'));
+  refs.inputAttachments.addEventListener('change', handleAttachmentSelection);
   refs.btnSettings.addEventListener('click', () => openSettings());
   refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
@@ -3225,6 +3887,7 @@ function bindEvents() {
   refs.dialogPhone.addEventListener('close', () => {
     state.phoneView = 'home';
     state.momentSearch = '';
+    state.momentSearchOpen = false;
   });
   refs.dialogEditText.addEventListener('close', () => {
     if (editTextResolver) {
@@ -3253,6 +3916,7 @@ function bindEvents() {
     refs.dialogSettings,
     refs.dialogMemory,
     refs.dialogPhone,
+    refs.dialogImage,
     refs.dialogActions,
     refs.dialogRename,
     refs.dialogConfirm,
@@ -3295,6 +3959,8 @@ function setStaticIcons() {
   applyIcon(refs.btnSend, 'send');
   applyIcon(refs.btnStop, 'stop');
   applyIcon(refs.btnToggleKey, 'eye');
+  applyIcon(refs.btnAttach, 'attach');
+  applyIcon(refs.phoneClose, 'close');
 }
 
 async function init() {
@@ -3306,6 +3972,7 @@ async function init() {
   refs.memoryDocInput.maxLength = MEMORY_DOC_MAX_CHARS;
   refs.settingsFoot.textContent = `${APP_NAME} v${APP_VERSION} · 记录只在这台设备 · 由 DeepSeek 提供模型`;
   updateOnlineState();
+  renderAttachmentTray();
   registerServiceWorker();
   requestPersistentStorage();
 

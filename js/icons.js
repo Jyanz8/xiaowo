@@ -30,6 +30,21 @@ export const ICONS = {
     '<path d="M6 3.5h12M6 20.5h12M7 3.5c0 4 5 5.5 5 8.5s-5 4.5-5 8.5M17 3.5c0 4-5 5.5-5 8.5s5 4.5 5 8.5"/>',
   ),
   back: wrap('<path d="M15 5l-7 7 7 7"/>'),
+  close: wrap('<path d="M6 6l12 12M18 6L6 18"/>'),
+  attach: wrap(
+    '<path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.4-8.4a3.3 3.3 0 0 1 4.7 4.7l-8 8a1.6 1.6 0 0 1-2.2-2.2l7.2-7.2"/>',
+  ),
+  camera: wrap(
+    '<path d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>',
+  ),
+  search: wrap('<circle cx="10.8" cy="10.8" r="6.3"/><path d="M15.5 15.5L20 20"/>'),
+  chat: wrap(
+    '<path d="M4 5.5h16v10H9l-5 4v-14Z"/><path d="M8 9.5h8M8 12.5h5"/>',
+  ),
+  folder: wrap('<path d="M3.5 6.5h6l1.8 2h9.2v10H3.5z"/>'),
+  file: wrap(
+    '<path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4"/><path d="M9 13h6M9 16h4"/>',
+  ),
 };
 
 export function applyIcon(element, name) {

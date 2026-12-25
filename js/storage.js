@@ -2,6 +2,7 @@ import {
   ACTIVE_CONVERSATION_KEY,
   APP_ID,
   BACKUP_VERSION,
+  ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES,
   DEFAULT_MODEL,
   LAST_EXPORT_KEY,
   MAX_AI_NAME_CHARS,
@@ -13,6 +14,7 @@ import {
   THINKING_LEVELS,
   DEFAULT_THINKING_LEVEL,
 } from './config.js';
+import { attachmentPreviewLabel } from './attachments.js';
 import { isDateOnly, isValidIsoDate, newId, nowIso } from './util.js';
 
 const DB_NAME = 'xiaowo';
@@ -406,18 +408,59 @@ export async function requestPersistentStorage() {
   return false;
 }
 
+function normalizeAttachment(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = raw.kind === 'image' ? 'image' : raw.kind === 'file' ? 'file' : '';
+  if (!kind) return null;
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (kind === 'image') {
+    const dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl : '';
+    if (!name || !dataUrl.startsWith('data:image/')) return null;
+    if (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES * 2) return null;
+    return {
+      id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+      kind: 'image',
+      name: limitText(name, 160),
+      mime: typeof raw.mime === 'string' ? raw.mime : '',
+      size: Number.isFinite(raw.size) && raw.size >= 0 ? raw.size : 0,
+      width: Number.isFinite(raw.width) && raw.width > 0 ? Math.round(raw.width) : 0,
+      height: Number.isFinite(raw.height) && raw.height > 0 ? Math.round(raw.height) : 0,
+      dataUrl,
+    };
+  }
+  const fileId = typeof raw.fileId === 'string' ? raw.fileId.trim() : '';
+  if (!name || !fileId) return null;
+  const purpose = ['user_data', 'text_recognition', 'rich_layout_recognition'].includes(raw.purpose)
+    ? raw.purpose
+    : 'user_data';
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+    kind: 'file',
+    name: limitText(name, 160),
+    mime: typeof raw.mime === 'string' ? raw.mime : '',
+    size: Number.isFinite(raw.size) && raw.size >= 0 ? raw.size : 0,
+    fileId: limitText(fileId, 200),
+    purpose,
+  };
+}
+
 function normalizeMessage(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const role = raw.role === 'user' || raw.role === 'assistant' ? raw.role : null;
   if (!role) return null;
   const content = typeof raw.content === 'string' ? raw.content : '';
-  if (!content.trim()) return null;
+  const attachments =
+    role === 'user' && Array.isArray(raw.attachments)
+      ? raw.attachments.map(normalizeAttachment).filter(Boolean)
+      : [];
+  if (!content.trim() && !attachments.length) return null;
   const message = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
     role,
     content,
     createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
   };
+  if (attachments.length) message.attachments = attachments;
   if (role === 'assistant') {
     if (raw.stopped === true) message.stopped = true;
     if (raw.interrupted === true) message.interrupted = true;
@@ -442,7 +485,11 @@ function normalizeConversation(raw) {
     : [];
   if (!messages.length) return null;
   const firstUser = messages.find((message) => message.role === 'user');
-  const fallbackTitle = firstUser ? firstUser.content : '新对话';
+  const firstUserAttachments =
+    firstUser && firstUser.attachments ? attachmentPreviewLabel(firstUser.attachments) : '';
+  const fallbackTitle = firstUser
+    ? firstUser.content || firstUserAttachments || '新对话'
+    : '新对话';
   let title = typeof raw.title === 'string' ? raw.title.trim() : '';
   if (!title) title = limitText(fallbackTitle.replace(/\s+/g, ' ').trim(), 60) || '新对话';
   title = limitText(title, 80);

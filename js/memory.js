@@ -27,6 +27,23 @@ const STOPWORDS = new Set([
 
 const messageTokenCache = new WeakMap();
 
+function messageSearchText(message) {
+  const base = message && typeof message.content === 'string' ? message.content : '';
+  const attachments =
+    message && message.role === 'user' && Array.isArray(message.attachments)
+      ? message.attachments
+      : [];
+  if (!attachments.length) return base;
+  const labels = attachments
+    .map((attachment) => {
+      if (!attachment) return '';
+      if (attachment.kind === 'image') return `[图片：${attachment.name || '图片'}]`;
+      return `[文件：${attachment.name || '文件'}]`;
+    })
+    .filter(Boolean);
+  return [base, labels.join(' ')].filter(Boolean).join(' ');
+}
+
 export function getSummaryThrough(conversation) {
   const count = conversation && Array.isArray(conversation.messages) ? conversation.messages.length : 0;
   const raw = conversation ? conversation.summaryThrough : 0;
@@ -46,7 +63,7 @@ export function selectRecentMessages(messages, budget = HISTORY_CHAR_BUDGET) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
     if (!message) continue;
-    const content = typeof message.content === 'string' ? message.content : '';
+    const content = messageSearchText(message);
     if (!content.trim()) continue;
     const cost = content.length + 12;
     if (selected.length > 0 && used + cost > budget) break;
@@ -127,7 +144,7 @@ export function tokenizeSearch(value) {
 function messageTokens(message) {
   let tokens = messageTokenCache.get(message);
   if (!tokens) {
-    tokens = tokenizeSearch(message.content || '');
+    tokens = tokenizeSearch(messageSearchText(message));
     messageTokenCache.set(message, tokens);
   }
   return tokens;
@@ -208,7 +225,7 @@ export function retrieveRelevantMemories({
     if (!conversation || !Array.isArray(conversation.messages)) continue;
     for (const message of conversation.messages) {
       if (!message || !message.id || excludeMessageIds.has(message.id)) continue;
-      const content = typeof message.content === 'string' ? message.content : '';
+      const content = messageSearchText(message);
       if (!content.trim()) continue;
       docs.push({
         type: 'message',

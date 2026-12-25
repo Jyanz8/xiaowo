@@ -67,7 +67,9 @@
       </main>
 
       <footer class="composer">
+        <div class="attachment-tray" id="attachment-tray" hidden></div>
         <div class="composer-inner">
+          <button class="attach-btn" id="btn-attach" type="button" aria-label="添加图片或文件"></button>
           <textarea
             class="composer-input"
             id="input"
@@ -82,6 +84,7 @@
           <button class="send-btn" id="btn-send" type="button" aria-label="发送"></button>
           <button class="send-btn stop-btn" id="btn-stop" type="button" aria-label="停止回复" hidden></button>
         </div>
+        <input type="file" id="input-attachments" multiple hidden />
       </footer>
     </div>
 
@@ -141,6 +144,9 @@
             <div class="field">
               <label class="field-label" for="input-model">模型</label>
               <select class="text-input" id="input-model"></select>
+              <p class="field-help">
+                带图片或文件的那一轮会自动用 DeepSeek Flash；DeepSeek V4 Pro 目前只接文字。
+              </p>
             </div>
             <div class="field">
               <label class="field-label" for="input-thinking">思考程度</label>
@@ -349,14 +355,28 @@
       </div>
     </dialog>
 
-    <dialog class="sheet phone-sheet" id="dialog-phone" aria-labelledby="phone-title">
-      <div class="sheet-inner phone-inner">
-        <header class="phone-header">
-          <button class="icon-btn phone-back" id="btn-phone-back" type="button" aria-label="返回小手机"></button>
-          <h2 class="phone-title" id="phone-title">小手机</h2>
-          <button class="text-btn" type="button" data-close-dialog>关闭</button>
-        </header>
-        <div class="phone-screen" id="phone-screen"></div>
+    <dialog class="sheet phone-sheet" id="dialog-phone" aria-label="小手机">
+      <div class="phone-stage">
+        <button class="phone-close" id="btn-phone-close" type="button" aria-label="关闭小手机" data-close-dialog></button>
+        <div class="phone-device">
+          <div class="phone-display">
+            <div class="phone-statusbar">
+              <span class="phone-status-time" id="phone-status-time">--:--</span>
+              <span class="phone-status-island" aria-hidden="true"></span>
+              <span class="phone-status-icons" aria-hidden="true">
+                <span class="phone-signal"><i></i><i></i><i></i><i></i></span>
+                <span class="phone-battery"></span>
+              </span>
+            </div>
+            <div class="phone-appbar" id="phone-appbar" hidden>
+              <button class="phone-appbar-back" id="btn-phone-back" type="button" aria-label="返回"></button>
+              <div class="phone-title" id="phone-title">小手机</div>
+              <div class="phone-appbar-right" id="phone-appbar-right"></div>
+            </div>
+            <div class="phone-screen" id="phone-screen"></div>
+            <div class="phone-home-indicator" aria-hidden="true"></div>
+          </div>
+        </div>
       </div>
     </dialog>
 
@@ -403,6 +423,11 @@
           <button class="primary-btn" id="btn-confirm-ok" type="button">确定</button>
         </div>
       </div>
+    </dialog>
+
+    <dialog class="image-viewer" id="dialog-image" aria-label="查看图片">
+      <button class="image-viewer-close" type="button" data-close-dialog>关闭</button>
+      <img class="image-viewer-img" id="image-viewer-img" alt="" />
     </dialog>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
