@@ -76,6 +76,68 @@ export function localDateOnly(date = new Date()) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+export function formatClockContext(date = new Date()) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const hour = date.getHours();
+  const minute = date.getMinutes();
+  const period =
+    hour < 5
+      ? '凌晨'
+      : hour < 9
+        ? '早上'
+        : hour < 12
+          ? '上午'
+          : hour < 14
+            ? '中午'
+            : hour < 18
+              ? '下午'
+              : hour < 23
+                ? '晚上'
+                : '深夜';
+  let timeZone = '';
+  try {
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    timeZone = '';
+  }
+  const zone = timeZone ? `，${timeZone}` : '';
+  return `现在是本地时间 ${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${weekdays[date.getDay()]} ${pad2(hour)}:${pad2(minute)}（${period}${zone}）。`;
+}
+
+function parseHexColor(value) {
+  const match = /^#?([0-9a-f]{6})$/i.exec(String(value || '').trim());
+  if (!match) return null;
+  const number = Number.parseInt(match[1], 16);
+  return [(number >> 16) & 255, (number >> 8) & 255, number & 255];
+}
+
+function rgbToHex([red, green, blue]) {
+  const channel = (value) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0');
+  return `#${channel(red)}${channel(green)}${channel(blue)}`;
+}
+
+export function isDarkColor(value) {
+  const rgb = parseHexColor(value);
+  if (!rgb) return false;
+  const [red, green, blue] = rgb;
+  return (red * 299 + green * 587 + blue * 114) / 1000 < 150;
+}
+
+export function readableInk(value, dark = '#3e3430', light = '#fffaf4') {
+  return isDarkColor(value) ? light : dark;
+}
+
+export function mixHexColors(value, target, amount) {
+  const sourceRgb = parseHexColor(value);
+  const targetRgb = parseHexColor(target);
+  if (!sourceRgb || !targetRgb) return value;
+  const ratio = Math.max(0, Math.min(1, amount));
+  return rgbToHex(
+    sourceRgb.map((channel, index) => channel + (targetRgb[index] - channel) * ratio),
+  );
+}
+
 export function isDateOnly(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);

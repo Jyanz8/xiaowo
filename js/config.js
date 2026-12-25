@@ -1,5 +1,5 @@
 export const APP_NAME = '小窝';
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 
 export const DEFAULT_MODEL = 'deepseek-flash';
 export const AI_DISPLAY_FALLBACK = 'DeepSeek';
@@ -65,5 +65,14 @@ export const LAST_EXPORT_KEY = 'xiaowo:lastExportAt';
 
 export const APP_ID = 'xiaowo';
 export const SETTINGS_VERSION = 2;
+
+export const DEFAULT_THEME = {
+  accentColor: '#b16b64',
+  userBubbleColor: '#f0dbd5',
+  aiBubbleColor: '#fffcf8',
+};
+
+export const AVATAR_IMAGE_MAX_CHARS = 300000;
+export const CHAT_BACKGROUND_MAX_CHARS = 1500000;
 export const BACKUP_VERSION = 3;
 export const MAX_IMPORT_BYTES = 80 * 1024 * 1024;

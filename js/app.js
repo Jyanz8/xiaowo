@@ -5,7 +5,9 @@ import {
   ATTACHMENT_IMAGE_MAX_EDGE,
   ATTACHMENT_IMAGE_QUALITY,
   ATTACHMENT_MAX_PENDING,
+  DEFAULT_THEME,
   MAX_IMPORT_BYTES,
+  MAX_INPUT_CHARS,
   MEMORY_DOC_MAX_CHARS,
   MODELS,
   THINKING_LEVELS,
@@ -89,16 +91,59 @@ import {
   displayName,
   daysUntilDate,
   fileDateStamp,
+  formatClockContext,
   formatDateOnly,
   formatFullTime,
   formatRelativeTime,
+  isDarkColor,
   isDateOnly,
   localDateOnly,
+  mixHexColors,
   newId,
   nowIso,
   parseLocalDateOnly,
+  readableInk,
   titleFromText,
 } from './util.js';
+
+const THEME_PRESETS = [
+  {
+    id: 'warm',
+    label: '暖茶',
+    colors: {
+      accentColor: '#b16b64',
+      userBubbleColor: '#f0dbd5',
+      aiBubbleColor: '#fffcf8',
+    },
+  },
+  {
+    id: 'lavender',
+    label: '雾紫',
+    colors: {
+      accentColor: '#766694',
+      userBubbleColor: '#e7dff2',
+      aiBubbleColor: '#fbf8ff',
+    },
+  },
+  {
+    id: 'sea',
+    label: '海盐',
+    colors: {
+      accentColor: '#4f8490',
+      userBubbleColor: '#d6ebef',
+      aiBubbleColor: '#f7fdfd',
+    },
+  },
+  {
+    id: 'night',
+    label: '夜灯',
+    colors: {
+      accentColor: '#c18a58',
+      userBubbleColor: '#5b4436',
+      aiBubbleColor: '#342a25',
+    },
+  },
+];
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -154,6 +199,27 @@ const refs = {
   installName: $('#install-name'),
   installDesc: $('#install-desc'),
   settingsFoot: $('#settings-foot'),
+  previewAiAvatar: $('#preview-ai-avatar'),
+  previewUserAvatar: $('#preview-user-avatar'),
+  previewChatBackground: $('#preview-chat-background'),
+  btnPickAiAvatar: $('#btn-pick-ai-avatar'),
+  btnPickUserAvatar: $('#btn-pick-user-avatar'),
+  btnPickChatBackground: $('#btn-pick-chat-background'),
+  btnClearAiAvatar: $('#btn-clear-ai-avatar'),
+  btnClearUserAvatar: $('#btn-clear-user-avatar'),
+  btnClearChatBackground: $('#btn-clear-chat-background'),
+  inputAppearanceFile: $('#input-appearance-file'),
+  appearanceStatus: $('#appearance-status'),
+  themePresets: $('#theme-presets'),
+  inputAccentColor: $('#input-accent-color'),
+  inputUserBubbleColor: $('#input-user-bubble-color'),
+  inputAiBubbleColor: $('#input-ai-bubble-color'),
+  btnResetTheme: $('#btn-reset-theme'),
+  dialogEditMessage: $('#dialog-edit-message'),
+  editMessageInput: $('#edit-message-input'),
+  editMessageHelp: $('#edit-message-help'),
+  btnEditMessageSave: $('#btn-edit-message-save'),
+  btnEditMessageResend: $('#btn-edit-message-resend'),
   dialogActions: $('#dialog-actions'),
   actionsTitle: $('#actions-title'),
   actionStack: $('#action-stack'),
@@ -237,6 +303,8 @@ const state = {
   momentDraft: '',
   momentImages: [],
   momentImageBusy: false,
+  appearanceUploadMode: 'ai',
+  appearanceBusy: false,
   chatSearchQuery: '',
   pendingAttachments: [],
   attachmentBusy: false,
@@ -371,12 +439,30 @@ function createTextButton(label, onClick, className = 'msg-action') {
 function createAssistantAvatar() {
   const avatar = document.createElement('img');
   avatar.className = 'msg-avatar';
-  avatar.src = './icons/avatar.png';
+  avatar.src = state.settings.aiAvatar || './icons/avatar.png';
   avatar.alt = '';
   avatar.width = 28;
   avatar.height = 28;
   avatar.draggable = false;
   return avatar;
+}
+
+function createUserAvatar() {
+  if (state.settings.userAvatar) {
+    const avatar = document.createElement('img');
+    avatar.className = 'msg-avatar';
+    avatar.src = state.settings.userAvatar;
+    avatar.alt = '';
+    avatar.width = 28;
+    avatar.height = 28;
+    avatar.draggable = false;
+    return avatar;
+  }
+  const fallback = document.createElement('span');
+  fallback.className = 'msg-avatar avatar-fallback';
+  fallback.textContent = '你';
+  fallback.setAttribute('aria-hidden', 'true');
+  return fallback;
 }
 
 function messageNotes(message) {
@@ -431,9 +517,7 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
     if (!anchored) {
       actions.append(createTextButton('钉住', () => pinMessage(message)));
     }
-    if (isLast) {
-      actions.append(createTextButton('重说', () => retryLast()));
-    }
+    actions.append(createTextButton('重说', () => regenerateFromAssistant(message.id)));
     body.append(actions);
     row.append(avatar, body);
   } else {
@@ -452,13 +536,16 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
       note.className = 'msg-note';
       note.textContent = '已钉成锚';
       body.append(note);
-    } else {
-      const actions = document.createElement('div');
-      actions.className = 'msg-actions';
-      actions.append(createTextButton('钉住', () => pinMessage(message)));
-      body.append(actions);
     }
-    row.append(body);
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    actions.append(createTextButton('编辑', () => openMessageEditDialog(message)));
+    if (!anchored) {
+      actions.append(createTextButton('钉住', () => pinMessage(message)));
+    }
+    body.append(actions);
+    const avatar = createUserAvatar();
+    row.append(body, avatar);
   }
   return row;
 }
@@ -566,7 +653,10 @@ function loadImageFromDataUrl(dataUrl) {
   });
 }
 
-async function compressImageFile(file) {
+async function compressImageFile(file, options = {}) {
+  const maxEdge = options.maxEdge || ATTACHMENT_IMAGE_MAX_EDGE;
+  const maxBytes = options.maxBytes || ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES;
+  const minEdge = options.minEdge || 512;
   const original = await fileToDataUrl(file);
   const image = await loadImageFromDataUrl(original);
   const sourceWidth = image.naturalWidth || image.width;
@@ -574,14 +664,16 @@ async function compressImageFile(file) {
   if (!sourceWidth || !sourceHeight) throw new Error('Image has no size');
   const ratio = Math.min(
     1,
-    ATTACHMENT_IMAGE_MAX_EDGE / Math.max(sourceWidth, sourceHeight),
+    maxEdge / Math.max(sourceWidth, sourceHeight),
   );
   let width = Math.max(1, Math.round(sourceWidth * ratio));
   let height = Math.max(1, Math.round(sourceHeight * ratio));
   let quality =
-    file.type === 'image/png'
-      ? Math.max(0.9, ATTACHMENT_IMAGE_QUALITY)
-      : ATTACHMENT_IMAGE_QUALITY;
+    typeof options.quality === 'number'
+      ? options.quality
+      : file.type === 'image/png'
+        ? Math.max(0.9, ATTACHMENT_IMAGE_QUALITY)
+        : ATTACHMENT_IMAGE_QUALITY;
   let format = 'image/webp';
 
   const encode = (formatToUse, q) => {
@@ -605,17 +697,17 @@ async function compressImageFile(file) {
     format = 'image/jpeg';
     dataUrl = encode(format, quality);
   }
-  while (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES && quality > 0.45) {
+  while (dataUrl.length > maxBytes && quality > 0.45) {
     quality = Math.max(0.4, quality - 0.08);
     dataUrl = encode(format, quality);
   }
-  while (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES && width > 512) {
+  while (dataUrl.length > maxBytes && width > minEdge) {
     width = Math.max(1, Math.round(width * 0.8));
     height = Math.max(1, Math.round(height * 0.8));
     quality = Math.max(0.55, quality);
     dataUrl = encode(format, quality);
   }
-  if (dataUrl.length > ATTACHMENT_IMAGE_DATA_URL_MAX_BYTES) {
+  if (dataUrl.length > maxBytes) {
     throw new Error('Image is still too large');
   }
   const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,/i);
@@ -1029,6 +1121,195 @@ function saveSettingsFromInputs() {
   saveSettings(state.settings);
 }
 
+function applyAppearance() {
+  if (!state.settings) return;
+  const settings = state.settings;
+  const accent = settings.accentColor || DEFAULT_THEME.accentColor;
+  const userBubble = settings.userBubbleColor || DEFAULT_THEME.userBubbleColor;
+  const aiBubble = settings.aiBubbleColor || DEFAULT_THEME.aiBubbleColor;
+  const root = document.documentElement;
+  const set = (name, value) => root.style.setProperty(name, value);
+  const accentDeep = mixHexColors(accent, '#1f1512', 0.28);
+  const accentSoft = mixHexColors(accent, '#ffffff', 0.74);
+  const accentWash = mixHexColors(accent, '#ffffff', 0.88);
+  const aiDark = isDarkColor(aiBubble);
+  set('--theme-accent', accent);
+  set('--theme-accent-deep', accentDeep);
+  set('--theme-accent-soft', accentSoft);
+  set('--theme-accent-wash', accentWash);
+  set('--theme-accent-ink', readableInk(accent, '#3e3430', '#fffaf4'));
+  set('--theme-user-bubble', userBubble);
+  set('--theme-user-bubble-ink', readableInk(userBubble, '#3d2d28', '#fffaf4'));
+  set('--theme-ai-bubble', aiBubble);
+  set('--theme-ai-ink', readableInk(aiBubble, '#3e3430', '#fffaf4'));
+  set('--theme-ai-muted', aiDark ? '#eadbd0' : '#5f5049');
+  set('--theme-ai-border', aiDark ? 'rgba(255,255,255,0.18)' : '#eadfd5');
+  set('--theme-ai-code-bg', aiDark ? 'rgba(255,255,255,0.15)' : 'rgba(142,80,75,0.08)');
+  set('--theme-ai-code-ink', aiDark ? '#ffe8d8' : '#6f3935');
+  set('--theme-ai-link', aiDark ? mixHexColors(accent, '#ffffff', 0.35) : accentDeep);
+  set('--theme-ai-table-bg', aiDark ? 'rgba(255,255,255,0.12)' : '#f0e5da');
+  set('--theme-ai-quote', aiDark ? mixHexColors(accent, '#ffffff', 0.55) : accentSoft);
+  if (refs.chatScroll) {
+    const background = settings.chatBackground || '';
+    if (background) {
+      root.style.setProperty('--chat-bg-image', `url("${background}")`);
+      refs.chatScroll.classList.add('has-chat-bg');
+    } else {
+      root.style.removeProperty('--chat-bg-image');
+      refs.chatScroll.classList.remove('has-chat-bg');
+    }
+  }
+}
+
+function updateThemePresetState() {
+  if (!refs.themePresets) return;
+  for (const button of refs.themePresets.querySelectorAll('[data-theme-preset]')) {
+    const preset = THEME_PRESETS.find((item) => item.id === button.dataset.themePreset);
+    const active =
+      Boolean(preset) &&
+      state.settings.accentColor === preset.colors.accentColor &&
+      state.settings.userBubbleColor === preset.colors.userBubbleColor &&
+      state.settings.aiBubbleColor === preset.colors.aiBubbleColor;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+}
+
+function syncThemeColorInputs() {
+  if (refs.inputAccentColor) refs.inputAccentColor.value = state.settings.accentColor;
+  if (refs.inputUserBubbleColor) refs.inputUserBubbleColor.value = state.settings.userBubbleColor;
+  if (refs.inputAiBubbleColor) refs.inputAiBubbleColor.value = state.settings.aiBubbleColor;
+  updateThemePresetState();
+}
+
+function buildThemePresets() {
+  if (!refs.themePresets) return;
+  refs.themePresets.replaceChildren();
+  for (const preset of THEME_PRESETS) {
+    const button = makeNode('button', 'theme-preset');
+    button.type = 'button';
+    button.dataset.themePreset = preset.id;
+    button.setAttribute('aria-label', `使用${preset.label}配色`);
+    for (const color of Object.values(preset.colors)) {
+      const swatch = makeNode('span', 'theme-swatch');
+      swatch.style.background = color;
+      button.append(swatch);
+    }
+    button.append(makeNode('span', '', preset.label));
+    button.addEventListener('click', () => {
+      state.settings.accentColor = preset.colors.accentColor;
+      state.settings.userBubbleColor = preset.colors.userBubbleColor;
+      state.settings.aiBubbleColor = preset.colors.aiBubbleColor;
+      if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
+      applyAppearance();
+      syncThemeColorInputs();
+    });
+    refs.themePresets.append(button);
+  }
+  updateThemePresetState();
+}
+
+function setAppearanceStatus(text, error = false) {
+  if (!refs.appearanceStatus) return;
+  refs.appearanceStatus.textContent = text || '';
+  refs.appearanceStatus.hidden = !text;
+  refs.appearanceStatus.classList.toggle('is-error', Boolean(error));
+}
+
+function renderAppearanceSettings() {
+  if (!refs.previewAiAvatar || !refs.previewUserAvatar) return;
+  refs.previewAiAvatar.replaceChildren(createAssistantAvatar());
+  refs.previewUserAvatar.replaceChildren(createUserAvatar());
+  const background = state.settings.chatBackground || '';
+  if (background) {
+    refs.previewChatBackground.style.backgroundImage = `url("${background}")`;
+    refs.previewChatBackground.classList.add('has-image');
+    refs.previewChatBackground.textContent = '';
+  } else {
+    refs.previewChatBackground.style.backgroundImage = '';
+    refs.previewChatBackground.classList.remove('has-image');
+    refs.previewChatBackground.textContent = '默认';
+  }
+  syncThemeColorInputs();
+}
+
+function pickAppearanceImage(mode) {
+  if (!refs.inputAppearanceFile || state.appearanceBusy) return;
+  state.appearanceUploadMode = mode;
+  refs.inputAppearanceFile.accept = IMAGE_ACCEPT;
+  refs.inputAppearanceFile.value = '';
+  refs.inputAppearanceFile.click();
+}
+
+async function handleAppearanceFileSelection(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = '';
+  if (!file || state.appearanceBusy) return;
+  const mode = state.appearanceUploadMode;
+  const info = classifyFile(file);
+  if (!info || info.kind !== 'image') {
+    setAppearanceStatus('这个文件不是图片。', true);
+    return;
+  }
+  if (info.maxBytes && file.size > info.maxBytes) {
+    setAppearanceStatus(`${file.name || '图片'} 太大了。`, true);
+    return;
+  }
+  state.appearanceBusy = true;
+  setAppearanceStatus('正在处理图片…');
+  try {
+    const options =
+      mode === 'background'
+        ? { maxEdge: 1600, quality: 0.8, maxBytes: 900000, minEdge: 640 }
+        : { maxEdge: 256, quality: 0.85, maxBytes: 180000, minEdge: 128 };
+    const compressed = await compressImageFile(file, options);
+    const field =
+      mode === 'ai' ? 'aiAvatar' : mode === 'user' ? 'userAvatar' : 'chatBackground';
+    const previous = state.settings[field];
+    state.settings[field] = compressed.dataUrl;
+    if (!saveSettings(state.settings)) {
+      state.settings[field] = previous;
+      setAppearanceStatus('图片存不下来，换一张小一点的试试。', true);
+      return;
+    }
+    applyAppearance();
+    renderAppearanceSettings();
+    setAppearanceStatus('换好了。');
+    showToast('换好了');
+  } catch (error) {
+    console.warn('Could not use appearance image', error);
+    setAppearanceStatus('图片处理失败，换一张试试。', true);
+  } finally {
+    state.appearanceBusy = false;
+  }
+}
+
+function clearAppearanceImage(mode) {
+  if (state.appearanceBusy) return;
+  const field =
+    mode === 'ai' ? 'aiAvatar' : mode === 'user' ? 'userAvatar' : 'chatBackground';
+  const previous = state.settings[field];
+  state.settings[field] = '';
+  if (!saveSettings(state.settings)) {
+    state.settings[field] = previous;
+    showToast('没存下，稍后再试');
+    return;
+  }
+  applyAppearance();
+  renderAppearanceSettings();
+  setAppearanceStatus('已经恢复默认。');
+}
+
+function refreshChatAvatars() {
+  if (!refs.messages) return;
+  for (const row of refs.messages.querySelectorAll('.msg')) {
+    const isAssistant = row.classList.contains('assistant');
+    const oldAvatar = row.querySelector('.msg-avatar');
+    if (!oldAvatar) continue;
+    oldAvatar.replaceWith(isAssistant ? createAssistantAvatar() : createUserAvatar());
+  }
+}
+
 function populateModelSelect() {
   refs.inputModel.replaceChildren();
   for (const model of MODELS) {
@@ -1099,6 +1380,9 @@ function fillSettingsFields() {
   clearTestResult();
   setDataStatus('', '');
   updateExportNote();
+  renderAppearanceSettings();
+  setAppearanceStatus('', false);
+  if (refs.inputAppearanceFile) refs.inputAppearanceFile.value = '';
   refs.settingsFoot.textContent = `${APP_NAME} v${APP_VERSION} · 记录只在这台设备 · 由 DeepSeek 提供模型`;
   renderInstallSection();
 }
@@ -1114,6 +1398,8 @@ function openSettings({ focusKey = false } = {}) {
 function handleSettingsClosed() {
   saveSettingsFromInputs();
   state.settings = loadSettings();
+  applyAppearance();
+  refreshChatAvatars();
   updateHeader();
   if (state.current && state.current.messages.length === 0) {
     renderChat();
@@ -1812,7 +2098,13 @@ function buildMomentAvatar(author, extraClass = '') {
   );
   if (author === 'assistant') {
     const image = document.createElement('img');
-    image.src = './icons/avatar.png';
+    image.src = state.settings.aiAvatar || './icons/avatar.png';
+    image.alt = '';
+    image.draggable = false;
+    wrap.append(image);
+  } else if (state.settings.userAvatar) {
+    const image = document.createElement('img');
+    image.src = state.settings.userAvatar;
     image.alt = '';
     image.draggable = false;
     wrap.append(image);
@@ -3358,6 +3650,108 @@ function saveEditTextDialog() {
   finish(value);
 }
 
+function openMessageEditDialog(message) {
+  if (state.streaming) {
+    showToast('等它说完再改');
+    return;
+  }
+  const conversation = state.current;
+  if (!conversation || !message || message.role !== 'user') return;
+  const index = conversation.messages.findIndex((item) => item.id === message.id);
+  if (index === -1) return;
+  const later = conversation.messages.length - index - 1;
+  const summarized = index < (conversation.summaryThrough || 0);
+  const anchored = state.anchors.some((anchor) => anchor.messageId === message.id);
+  const notes = [];
+  if (later) {
+    notes.push(`后面还有 ${later} 条消息；只保存不会动它们，保存并重说会把它们删掉。`);
+  } else {
+    notes.push('只保存不会让它重新说；保存并重说会重新生成回复。');
+  }
+  if (summarized) notes.push('这句话已经在旧小结里了；改字不会自动改小结。');
+  if (anchored) notes.push('这句话已经钉成锚；改字不会改锚里的原话。');
+  if (Array.isArray(message.attachments) && message.attachments.length) {
+    notes.push('附件会保留，文字可以留空。');
+  }
+  refs.dialogEditMessage.dataset.messageId = message.id;
+  refs.editMessageInput.value = message.content || '';
+  refs.editMessageInput.maxLength = MAX_INPUT_CHARS;
+  refs.editMessageHelp.textContent = notes.join(' ');
+  refs.editMessageHelp.hidden = false;
+  refs.dialogEditMessage.showModal();
+  requestAnimationFrame(() => {
+    refs.editMessageInput.focus();
+    const end = refs.editMessageInput.value.length;
+    refs.editMessageInput.setSelectionRange(end, end);
+  });
+}
+
+async function saveMessageEdit(regenerate) {
+  if (state.streaming) {
+    showToast('等它说完再改');
+    return;
+  }
+  const conversation = state.current;
+  const messageId = refs.dialogEditMessage.dataset.messageId;
+  if (!conversation || !messageId) return;
+  const index = conversation.messages.findIndex(
+    (item) => item.id === messageId && item.role === 'user',
+  );
+  if (index === -1) return;
+  const message = conversation.messages[index];
+  const text = refs.editMessageInput.value.trim();
+  const hasAttachments = Array.isArray(message.attachments) && message.attachments.length > 0;
+  if (!text && !hasAttachments) {
+    showToast('不能是空的');
+    return;
+  }
+  const laterCount = conversation.messages.length - index - 1;
+  const canResend = !state.offline && Boolean(state.settings.apiKey.trim());
+  if (regenerate && canResend && laterCount > 0) {
+    const ok = await askConfirm({
+      title: '保存并重说？',
+      message: `这句话后面还有 ${laterCount} 条消息，会一起删掉，再用新的话重新生成回复。`,
+      okText: '保存并重说',
+    });
+    if (!ok) return;
+  }
+  if (state.current !== conversation || state.streaming) return;
+  const oldContent = message.content || '';
+  const firstUser = conversation.messages.find((item) => item.role === 'user');
+  message.content = text;
+  if (firstUser && firstUser.id === message.id) {
+    const oldSource = oldContent || attachmentTitle(message.attachments);
+    const newSource = text || attachmentTitle(message.attachments);
+    if (
+      !conversation.title ||
+      conversation.title === '新对话' ||
+      conversation.title === titleFromText(oldSource)
+    ) {
+      conversation.title = titleFromText(newSource);
+    }
+  }
+  conversation.updatedAt = nowIso();
+  sortConversations();
+  if (regenerate && canResend) {
+    conversation.messages = conversation.messages.slice(0, index + 1);
+    await persistConversation(conversation);
+    if (refs.dialogEditMessage.open) refs.dialogEditMessage.close();
+    state.error = null;
+    updateHeader();
+    await generateReply(conversation);
+    return;
+  }
+  await persistConversation(conversation);
+  if (refs.dialogEditMessage.open) refs.dialogEditMessage.close();
+  updateHeader();
+  rerenderChatKeepingPlace();
+  if (regenerate && !canResend) {
+    showToast('改好了；现在没联网或没填 key，等会儿再点重说');
+  } else {
+    showToast('改好了');
+  }
+}
+
 async function copyText(text) {
   const value = String(text ?? '');
   try {
@@ -3433,6 +3827,54 @@ function stopGeneration() {
   if (state.streaming && state.streaming.controller) {
     state.streaming.controller.abort();
   }
+}
+
+async function regenerateFromAssistant(messageId) {
+  if (state.streaming) return;
+  const conversation = state.current;
+  if (!conversation) return;
+  const assistantIndex = conversation.messages.findIndex(
+    (message) => message.id === messageId && message.role === 'assistant',
+  );
+  if (assistantIndex === -1) return;
+  let userIndex = -1;
+  for (let index = assistantIndex - 1; index >= 0; index -= 1) {
+    if (conversation.messages[index].role === 'user') {
+      userIndex = index;
+      break;
+    }
+  }
+  if (userIndex === -1) {
+    showToast('这一条前面没有你的话');
+    return;
+  }
+  if (state.offline) {
+    showToast('现在没网，等联网再试');
+    return;
+  }
+  if (!state.settings.apiKey.trim()) {
+    openSettings({ focusKey: true });
+    return;
+  }
+  const laterCount = conversation.messages.length - assistantIndex - 1;
+  if (laterCount > 0) {
+    const summarized = assistantIndex < (conversation.summaryThrough || 0);
+    const ok = await askConfirm({
+      title: '重新生成这一条？',
+      message: `这条回复后面还有 ${laterCount} 条消息，会一起删掉，再从上一条你的话重新生成。${
+        summarized ? '已经做进旧小结的内容不会自动改。' : ''
+      }`,
+      okText: '重新生成',
+    });
+    if (!ok) return;
+  }
+  if (state.current !== conversation || state.streaming) return;
+  conversation.messages = conversation.messages.slice(0, userIndex + 1);
+  conversation.updatedAt = nowIso();
+  sortConversations();
+  await persistConversation(conversation);
+  state.error = null;
+  await generateReply(conversation);
 }
 
 async function retryLast() {
@@ -3934,6 +4376,7 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
       persona,
       phoneContext,
       buildActionCheckPrompt(today),
+      formatClockContext(),
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -4254,6 +4697,7 @@ async function handleImportFile(event) {
     apiKey: state.settings.apiKey,
   };
   saveSettings(state.settings);
+  applyAppearance();
   state.current = state.conversations[0] || null;
   state.currentPersisted = Boolean(state.current);
   state.error = null;
@@ -4405,6 +4849,62 @@ function bindEvents() {
   refs.inputPersona.addEventListener('input', saveSettingsFromInputs);
   refs.inputAutoMemory.addEventListener('change', saveSettingsFromInputs);
 
+  if (refs.btnPickAiAvatar) {
+    refs.btnPickAiAvatar.addEventListener('click', () => pickAppearanceImage('ai'));
+  }
+  if (refs.btnPickUserAvatar) {
+    refs.btnPickUserAvatar.addEventListener('click', () => pickAppearanceImage('user'));
+  }
+  if (refs.btnPickChatBackground) {
+    refs.btnPickChatBackground.addEventListener('click', () =>
+      pickAppearanceImage('background'),
+    );
+  }
+  if (refs.btnClearAiAvatar) {
+    refs.btnClearAiAvatar.addEventListener('click', () => clearAppearanceImage('ai'));
+  }
+  if (refs.btnClearUserAvatar) {
+    refs.btnClearUserAvatar.addEventListener('click', () => clearAppearanceImage('user'));
+  }
+  if (refs.btnClearChatBackground) {
+    refs.btnClearChatBackground.addEventListener('click', () =>
+      clearAppearanceImage('background'),
+    );
+  }
+  if (refs.inputAppearanceFile) {
+    refs.inputAppearanceFile.addEventListener('change', handleAppearanceFileSelection);
+  }
+  for (const [input, field] of [
+    [refs.inputAccentColor, 'accentColor'],
+    [refs.inputUserBubbleColor, 'userBubbleColor'],
+    [refs.inputAiBubbleColor, 'aiBubbleColor'],
+  ]) {
+    if (!input) continue;
+    input.addEventListener('input', () => {
+      state.settings[field] = input.value;
+      if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
+      applyAppearance();
+      updateThemePresetState();
+    });
+  }
+  if (refs.btnResetTheme) {
+    refs.btnResetTheme.addEventListener('click', () => {
+      state.settings.accentColor = DEFAULT_THEME.accentColor;
+      state.settings.userBubbleColor = DEFAULT_THEME.userBubbleColor;
+      state.settings.aiBubbleColor = DEFAULT_THEME.aiBubbleColor;
+      if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
+      applyAppearance();
+      syncThemeColorInputs();
+      updateThemePresetState();
+    });
+  }
+  if (refs.btnEditMessageSave) {
+    refs.btnEditMessageSave.addEventListener('click', () => saveMessageEdit(false));
+  }
+  if (refs.btnEditMessageResend) {
+    refs.btnEditMessageResend.addEventListener('click', () => saveMessageEdit(true));
+  }
+
   for (const tabButton of refs.dialogMemory.querySelectorAll('[data-memory-tab]')) {
     tabButton.addEventListener('click', () => {
       state.memoryTab = tabButton.getAttribute('data-memory-tab') || 'doc';
@@ -4476,6 +4976,7 @@ function bindEvents() {
     refs.dialogRename,
     refs.dialogConfirm,
     refs.dialogEditText,
+    refs.dialogEditMessage,
     refs.dialogSource,
   ]) {
     dialog.addEventListener('click', (event) => {
@@ -4523,6 +5024,8 @@ async function init() {
   populateModelSelect();
   populateThinkingSelect();
   bindEvents();
+  buildThemePresets();
+  applyAppearance();
   refs.input.maxLength = 12000;
   refs.memoryDocInput.maxLength = MEMORY_DOC_MAX_CHARS;
   refs.settingsFoot.textContent = `${APP_NAME} v${APP_VERSION} · 记录只在这台设备 · 由 DeepSeek 提供模型`;

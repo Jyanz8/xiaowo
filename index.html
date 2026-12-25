@@ -221,6 +221,69 @@
           </section>
 
           <section class="settings-section">
+            <h3>头像和聊天背景</h3>
+            <div class="appearance-avatars">
+              <div class="appearance-card">
+                <div class="appearance-avatar-preview" id="preview-ai-avatar"></div>
+                <div class="appearance-label">它的头像</div>
+                <div class="appearance-actions">
+                  <button class="small-btn" id="btn-pick-ai-avatar" type="button">换一张</button>
+                  <button class="text-btn" id="btn-clear-ai-avatar" type="button">恢复默认</button>
+                </div>
+              </div>
+              <div class="appearance-card">
+                <div class="appearance-avatar-preview" id="preview-user-avatar"></div>
+                <div class="appearance-label">你的头像</div>
+                <div class="appearance-actions">
+                  <button class="small-btn" id="btn-pick-user-avatar" type="button">换一张</button>
+                  <button class="text-btn" id="btn-clear-user-avatar" type="button">恢复默认</button>
+                </div>
+              </div>
+            </div>
+            <div class="appearance-background-row">
+              <div class="appearance-background-preview" id="preview-chat-background"></div>
+              <div class="appearance-background-copy">
+                <div class="appearance-label">聊天背景</div>
+                <p class="field-help">只换聊天这一块，气泡和按键颜色在下面单独调。</p>
+                <div class="appearance-actions">
+                  <button class="small-btn" id="btn-pick-chat-background" type="button">换一张</button>
+                  <button class="text-btn" id="btn-clear-chat-background" type="button">恢复默认</button>
+                </div>
+              </div>
+            </div>
+            <p class="field-help">头像会缩成小圆图，背景会压到手机大小；只存在这台手机里，也会跟着备份走。</p>
+            <p class="field-help" id="appearance-status" hidden></p>
+            <input id="input-appearance-file" type="file" accept="image/*" hidden />
+          </section>
+
+          <section class="settings-section">
+            <h3>聊天颜色</h3>
+            <div class="theme-preview">
+              <div class="theme-preview-bubble is-user">你</div>
+              <div class="theme-preview-bubble is-ai">它</div>
+            </div>
+            <div class="theme-presets" id="theme-presets"></div>
+            <div class="theme-color-grid">
+              <label class="theme-color-field">
+                <span>按键主色</span>
+                <input id="input-accent-color" type="color" />
+              </label>
+              <label class="theme-color-field">
+                <span>我的气泡</span>
+                <input id="input-user-bubble-color" type="color" />
+              </label>
+              <label class="theme-color-field">
+                <span>它的气泡</span>
+                <input id="input-ai-bubble-color" type="color" />
+              </label>
+            </div>
+            <div class="theme-color-actions">
+              <button class="small-btn" id="btn-reset-theme" type="button">恢复默认颜色</button>
+            </div>
+            <p class="field-help">按键和气泡文字会按颜色深浅自动调，不会看不清。</p>
+          </section>
+
+          <section class="settings-section">
             <h3>数据</h3>
             <div class="setting-row">
               <div>
@@ -363,6 +426,32 @@
           ></textarea>
           <p class="field-help" id="edit-text-help" hidden></p>
           <button class="primary-btn" id="btn-edit-text-save" type="button">保存</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" id="dialog-edit-message" aria-labelledby="edit-message-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker">小窝</div>
+            <h2 class="sheet-title" id="edit-message-title">改这句话</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>取消</button>
+        </header>
+        <div class="sheet-body">
+          <textarea
+            class="text-input message-edit-input"
+            id="edit-message-input"
+            rows="8"
+            maxlength="12000"
+          ></textarea>
+          <p class="field-help" id="edit-message-help"></p>
+          <div class="message-edit-actions">
+            <button class="ghost-btn" type="button" data-close-dialog>取消</button>
+            <button class="small-btn" id="btn-edit-message-save" type="button">只保存</button>
+            <button class="primary-btn" id="btn-edit-message-resend" type="button">保存并重说</button>
+          </div>
         </div>
       </div>
     </dialog>

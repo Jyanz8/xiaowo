@@ -10,6 +10,7 @@ import {
   MEMORY_DIGEST_MAX_FACTS,
   MEMORY_MODEL,
 } from './config.js';
+import { formatClockContext } from './util.js';
 
 export class ApiError extends Error {
   constructor(message, { status = 0, kind = 'other', detail = '' } = {}) {
@@ -228,6 +229,8 @@ export function buildPromptMessages(conversation, settings, options = {}) {
   if (name) systemParts.push(`你的名字是 ${name}。`);
   if (persona) systemParts.push(persona);
   if (memoryText) systemParts.push(memoryText);
+  const clock = formatClockContext();
+  if (clock) systemParts.push(clock);
   if (systemTail) systemParts.push(systemTail);
   const system = systemParts.join('\n\n');
 

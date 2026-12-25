@@ -13,6 +13,9 @@ import {
   SETTINGS_VERSION,
   THINKING_LEVELS,
   DEFAULT_THINKING_LEVEL,
+  DEFAULT_THEME,
+  AVATAR_IMAGE_MAX_CHARS,
+  CHAT_BACKGROUND_MAX_CHARS,
 } from './config.js';
 import { attachmentPreviewLabel } from './attachments.js';
 import { isDateOnly, isValidIsoDate, newId, nowIso } from './util.js';
@@ -305,6 +308,20 @@ function limitText(value, max) {
   return Array.from(String(value ?? '')).slice(0, max).join('');
 }
 
+function cleanImageData(value, maxChars) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  if (!/^data:image\/(png|jpeg|webp|gif);base64,/i.test(text)) return '';
+  if (text.length > maxChars) return '';
+  return text;
+}
+
+function cleanHexColor(value, fallback) {
+  if (typeof value !== 'string') return fallback;
+  const color = value.trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(color) ? color : fallback;
+}
+
 function normalizeSettings(input = {}) {
   const source = input && typeof input === 'object' ? input : {};
   return {
@@ -319,6 +336,12 @@ function normalizeSettings(input = {}) {
     thinkingLevel: isKnownThinkingLevel(source.thinkingLevel)
       ? source.thinkingLevel
       : DEFAULT_THINKING_LEVEL,
+    aiAvatar: cleanImageData(source.aiAvatar, AVATAR_IMAGE_MAX_CHARS),
+    userAvatar: cleanImageData(source.userAvatar, AVATAR_IMAGE_MAX_CHARS),
+    chatBackground: cleanImageData(source.chatBackground, CHAT_BACKGROUND_MAX_CHARS),
+    accentColor: cleanHexColor(source.accentColor, DEFAULT_THEME.accentColor),
+    userBubbleColor: cleanHexColor(source.userBubbleColor, DEFAULT_THEME.userBubbleColor),
+    aiBubbleColor: cleanHexColor(source.aiBubbleColor, DEFAULT_THEME.aiBubbleColor),
   };
 }
 
@@ -667,6 +690,12 @@ export function createBackup(conversations, settings, memory = {}, phone = {}) {
       autoMemory: normalized.autoMemory,
       momentAutoReply: normalized.momentAutoReply,
       thinkingLevel: normalized.thinkingLevel,
+      aiAvatar: normalized.aiAvatar,
+      userAvatar: normalized.userAvatar,
+      chatBackground: normalized.chatBackground,
+      accentColor: normalized.accentColor,
+      userBubbleColor: normalized.userBubbleColor,
+      aiBubbleColor: normalized.aiBubbleColor,
     },
   };
 }
@@ -746,6 +775,36 @@ export function parseBackup(text) {
     }
     if (isKnownThinkingLevel(data.settings.thinkingLevel)) {
       settings.thinkingLevel = data.settings.thinkingLevel;
+    }
+    if (typeof data.settings.aiAvatar === 'string') {
+      settings.aiAvatar = cleanImageData(data.settings.aiAvatar, AVATAR_IMAGE_MAX_CHARS);
+    }
+    if (typeof data.settings.userAvatar === 'string') {
+      settings.userAvatar = cleanImageData(data.settings.userAvatar, AVATAR_IMAGE_MAX_CHARS);
+    }
+    if (typeof data.settings.chatBackground === 'string') {
+      settings.chatBackground = cleanImageData(
+        data.settings.chatBackground,
+        CHAT_BACKGROUND_MAX_CHARS,
+      );
+    }
+    if (typeof data.settings.accentColor === 'string') {
+      settings.accentColor = cleanHexColor(
+        data.settings.accentColor,
+        DEFAULT_THEME.accentColor,
+      );
+    }
+    if (typeof data.settings.userBubbleColor === 'string') {
+      settings.userBubbleColor = cleanHexColor(
+        data.settings.userBubbleColor,
+        DEFAULT_THEME.userBubbleColor,
+      );
+    }
+    if (typeof data.settings.aiBubbleColor === 'string') {
+      settings.aiBubbleColor = cleanHexColor(
+        data.settings.aiBubbleColor,
+        DEFAULT_THEME.aiBubbleColor,
+      );
     }
   }
 
