@@ -251,13 +251,24 @@
                 </div>
               </div>
             </div>
+            <div class="appearance-background-row">
+              <div class="appearance-background-preview" id="preview-phone-background"></div>
+              <div class="appearance-background-copy">
+                <div class="appearance-label">小手机背景</div>
+                <p class="field-help">不换图的时候，用它下面的背景色。</p>
+                <div class="appearance-actions">
+                  <button class="small-btn" id="btn-pick-phone-background" type="button">换一张</button>
+                  <button class="text-btn" id="btn-clear-phone-background" type="button">恢复默认</button>
+                </div>
+              </div>
+            </div>
             <p class="field-help">头像会缩成小圆图，背景会压到手机大小；只存在这台手机里，也会跟着备份走。</p>
             <p class="field-help" id="appearance-status" hidden></p>
             <input id="input-appearance-file" type="file" accept="image/*" hidden />
           </section>
 
           <section class="settings-section">
-            <h3>聊天颜色</h3>
+            <h3>颜色主题</h3>
             <div class="theme-preview">
               <div class="theme-preview-bubble is-user">你</div>
               <div class="theme-preview-bubble is-ai">它</div>
@@ -276,11 +287,19 @@
                 <span>它的气泡</span>
                 <input id="input-ai-bubble-color" type="color" />
               </label>
+              <label class="theme-color-field">
+                <span>整体底色</span>
+                <input id="input-app-background-color" type="color" />
+              </label>
+              <label class="theme-color-field">
+                <span>小手机背景</span>
+                <input id="input-phone-background-color" type="color" />
+              </label>
             </div>
             <div class="theme-color-actions">
               <button class="small-btn" id="btn-reset-theme" type="button">恢复默认颜色</button>
             </div>
-            <p class="field-help">按键和气泡文字会按颜色深浅自动调，不会看不清。</p>
+            <p class="field-help">按键和气泡文字会按颜色深浅自动调。整体底色只做浅色系，选深了会自动拉浅；小手机背景会自动压暗一点，保证上面的白字清楚。</p>
           </section>
 
           <section class="settings-section">
@@ -461,7 +480,7 @@
         <div class="phone-display">
           <div class="phone-statusbar">
             <span class="phone-status-time" id="phone-status-time">--:--</span>
-            <button class="phone-status-close" id="btn-phone-close" type="button" aria-label="关闭小手机" data-close-dialog></button>
+            <button class="phone-status-close" id="btn-phone-close" type="button" aria-label="返回对话" data-close-dialog></button>
           </div>
           <div class="phone-appbar" id="phone-appbar" hidden>
             <button class="phone-appbar-back" id="btn-phone-back" type="button" aria-label="返回"></button>

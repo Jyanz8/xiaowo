@@ -1,5 +1,5 @@
 export const APP_NAME = '小窝';
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 
 export const DEFAULT_MODEL = 'deepseek-flash';
 export const AI_DISPLAY_FALLBACK = 'DeepSeek';
@@ -70,6 +70,8 @@ export const DEFAULT_THEME = {
   accentColor: '#b16b64',
   userBubbleColor: '#f0dbd5',
   aiBubbleColor: '#fffcf8',
+  appBackgroundColor: '#f7f1ea',
+  phoneBackgroundColor: '#703d4e',
 };
 
 export const AVATAR_IMAGE_MAX_CHARS = 300000;

@@ -25,6 +25,15 @@
   --theme-ai-table-bg: #f0e5da;
   --theme-ai-quote: #f0dbd5;
   --chat-bg-image: none;
+  --chat-bg-overlay: rgba(247, 241, 234, 0.42);
+  --paper-glass: rgba(247, 241, 234, 0.92);
+  --paper-glass-soft: rgba(247, 241, 234, 0.82);
+  --phone-bg-base: #703d4e;
+  --phone-bg-dark: #3d263b;
+  --phone-bg-light: #e4aa93;
+  --phone-glow: rgba(255, 217, 174, 0.55);
+  --phone-deep: rgba(87, 43, 78, 0.45);
+  --phone-bg-image: none;
   --rose: var(--theme-accent);
   --rose-deep: var(--theme-accent-deep);
   --rose-soft: var(--theme-accent-soft);
@@ -119,12 +128,16 @@ a {
   background: var(--paper);
 }
 
+body.phone-open .app {
+  visibility: hidden;
+}
+
 @media (min-width: 900px) {
   body {
     padding: 26px;
     background:
-      radial-gradient(900px 500px at 15% 0%, rgba(255, 248, 239, 0.8), transparent 65%),
-      radial-gradient(900px 700px at 100% 100%, rgba(211, 178, 167, 0.35), transparent 65%),
+      radial-gradient(900px 500px at 15% 0%, rgba(255, 255, 255, 0.55), transparent 65%),
+      radial-gradient(900px 700px at 100% 100%, rgba(0, 0, 0, 0.08), transparent 65%),
       var(--shell);
   }
 
@@ -148,8 +161,8 @@ a {
   flex: none;
   gap: 4px;
   padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
-  border-bottom: 1px solid rgba(234, 223, 213, 0.8);
-  background: rgba(247, 241, 234, 0.92);
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-glass);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -263,13 +276,14 @@ a {
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
-  background: radial-gradient(120% 70% at 50% 0%, rgba(255, 251, 245, 0.95) 0%, rgba(255, 251, 245, 0) 58%);
+  background-color: var(--paper);
+  background-image: radial-gradient(120% 70% at 50% 0%, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0) 58%);
 }
 
 .chat-scroll.has-chat-bg {
   background-color: var(--paper);
   background-image:
-    linear-gradient(rgba(247, 241, 234, 0.42), rgba(247, 241, 234, 0.42)),
+    linear-gradient(var(--chat-bg-overlay), var(--chat-bg-overlay)),
     var(--chat-bg-image);
   background-position: center;
   background-size: cover;
@@ -545,7 +559,7 @@ a {
   gap: 4px;
   padding: 2px 7px;
   border-radius: 8px;
-  background: var(--surface-2);
+  background: transparent;
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.4;
@@ -837,8 +851,8 @@ a {
 .composer {
   flex: none;
   padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
-  border-top: 1px solid rgba(234, 223, 213, 0.75);
-  background: linear-gradient(to top, var(--paper) 78%, rgba(247, 241, 234, 0.82) 100%);
+  border-top: 1px solid var(--line);
+  background: linear-gradient(to top, var(--paper) 78%, var(--paper-glass-soft) 100%);
 }
 
 .composer-inner {
@@ -960,8 +974,8 @@ dialog::backdrop {
   flex: none;
   gap: 16px;
   padding: calc(14px + env(safe-area-inset-top)) 18px 13px;
-  border-bottom: 1px solid rgba(234, 223, 213, 0.75);
-  background: rgba(247, 241, 234, 0.92);
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-glass);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
@@ -1695,8 +1709,8 @@ dialog::backdrop {
   flex: none;
   gap: 6px;
   padding: calc(10px + env(safe-area-inset-top)) 12px 8px;
-  border-bottom: 1px solid rgba(234, 223, 213, 0.6);
-  background: rgba(247, 241, 234, 0.5);
+  border-bottom: 1px solid var(--line);
+  background: var(--paper-glass-soft);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
 }
@@ -3108,12 +3122,25 @@ dialog::backdrop {
   height: 100%;
   overflow: hidden;
   border-radius: 45px;
-  background:
-    radial-gradient(circle at 76% 18%, rgba(255, 217, 174, 0.76), transparent 31%),
-    radial-gradient(circle at 18% 76%, rgba(87, 43, 78, 0.58), transparent 52%),
-    linear-gradient(160deg, #3d263b 0%, #703d4e 38%, #b96d67 72%, #e4aa93 100%);
+  background-color: var(--phone-bg-base);
+  background-image:
+    radial-gradient(circle at 76% 18%, var(--phone-glow) 0%, transparent 31%),
+    radial-gradient(circle at 18% 76%, var(--phone-deep) 0%, transparent 52%),
+    linear-gradient(160deg, var(--phone-bg-dark) 0%, var(--phone-bg-base) 40%, var(--phone-bg-light) 100%);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
   color: #fff;
   isolation: isolate;
+}
+
+.phone-display.has-phone-bg-image {
+  background-image:
+    linear-gradient(rgba(18, 10, 16, 0.36), rgba(18, 10, 16, 0.36)),
+    var(--phone-bg-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 .phone-statusbar {

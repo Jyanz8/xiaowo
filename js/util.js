@@ -138,6 +138,39 @@ export function mixHexColors(value, target, amount) {
   );
 }
 
+function colorYiq(value) {
+  const rgb = parseHexColor(value);
+  if (!rgb) return 255;
+  const [red, green, blue] = rgb;
+  return (red * 299 + green * 587 + blue * 114) / 1000;
+}
+
+export function ensureLightColor(value, minYiq = 225) {
+  let color = value;
+  let guard = 0;
+  while (colorYiq(color) < minYiq && guard < 24) {
+    color = mixHexColors(color, '#ffffff', 0.08);
+    guard += 1;
+  }
+  return color;
+}
+
+export function ensureDarkColor(value, maxYiq = 125) {
+  let color = value;
+  let guard = 0;
+  while (colorYiq(color) > maxYiq && guard < 24) {
+    color = mixHexColors(color, '#000000', 0.08);
+    guard += 1;
+  }
+  return color;
+}
+
+export function hexToRgba(value, alpha = 1) {
+  const rgb = parseHexColor(value);
+  if (!rgb) return '';
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
 export function isDateOnly(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);

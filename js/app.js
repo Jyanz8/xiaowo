@@ -90,6 +90,8 @@ import {
   customName,
   displayName,
   daysUntilDate,
+  ensureDarkColor,
+  ensureLightColor,
   fileDateStamp,
   formatClockContext,
   formatDateOnly,
@@ -97,6 +99,7 @@ import {
   formatRelativeTime,
   isDarkColor,
   isDateOnly,
+  hexToRgba,
   localDateOnly,
   mixHexColors,
   newId,
@@ -114,6 +117,8 @@ const THEME_PRESETS = [
       accentColor: '#b16b64',
       userBubbleColor: '#f0dbd5',
       aiBubbleColor: '#fffcf8',
+      appBackgroundColor: '#f7f1ea',
+      phoneBackgroundColor: '#703d4e',
     },
   },
   {
@@ -123,6 +128,8 @@ const THEME_PRESETS = [
       accentColor: '#766694',
       userBubbleColor: '#e7dff2',
       aiBubbleColor: '#fbf8ff',
+      appBackgroundColor: '#f5f2fb',
+      phoneBackgroundColor: '#5f4d7a',
     },
   },
   {
@@ -132,6 +139,8 @@ const THEME_PRESETS = [
       accentColor: '#4f8490',
       userBubbleColor: '#d6ebef',
       aiBubbleColor: '#f7fdfd',
+      appBackgroundColor: '#f1f7f8',
+      phoneBackgroundColor: '#35636f',
     },
   },
   {
@@ -141,6 +150,8 @@ const THEME_PRESETS = [
       accentColor: '#c18a58',
       userBubbleColor: '#5b4436',
       aiBubbleColor: '#342a25',
+      appBackgroundColor: '#f2ece6',
+      phoneBackgroundColor: '#34231f',
     },
   },
 ];
@@ -202,18 +213,23 @@ const refs = {
   previewAiAvatar: $('#preview-ai-avatar'),
   previewUserAvatar: $('#preview-user-avatar'),
   previewChatBackground: $('#preview-chat-background'),
+  previewPhoneBackground: $('#preview-phone-background'),
   btnPickAiAvatar: $('#btn-pick-ai-avatar'),
   btnPickUserAvatar: $('#btn-pick-user-avatar'),
   btnPickChatBackground: $('#btn-pick-chat-background'),
+  btnPickPhoneBackground: $('#btn-pick-phone-background'),
   btnClearAiAvatar: $('#btn-clear-ai-avatar'),
   btnClearUserAvatar: $('#btn-clear-user-avatar'),
   btnClearChatBackground: $('#btn-clear-chat-background'),
+  btnClearPhoneBackground: $('#btn-clear-phone-background'),
   inputAppearanceFile: $('#input-appearance-file'),
   appearanceStatus: $('#appearance-status'),
   themePresets: $('#theme-presets'),
   inputAccentColor: $('#input-accent-color'),
   inputUserBubbleColor: $('#input-user-bubble-color'),
   inputAiBubbleColor: $('#input-ai-bubble-color'),
+  inputAppBackgroundColor: $('#input-app-background-color'),
+  inputPhoneBackgroundColor: $('#input-phone-background-color'),
   btnResetTheme: $('#btn-reset-theme'),
   dialogEditMessage: $('#dialog-edit-message'),
   editMessageInput: $('#edit-message-input'),
@@ -257,6 +273,7 @@ const refs = {
   dialogImage: $('#dialog-image'),
   imageViewerImg: $('#image-viewer-img'),
   dialogPhone: $('#dialog-phone'),
+  phoneDisplay: $('.phone-display'),
   phoneScreen: $('#phone-screen'),
   phoneTitle: $('#phone-title'),
   phoneAppbar: $('#phone-appbar'),
@@ -320,6 +337,8 @@ let editTextResolver = null;
 const momentReplyJobs = new Set();
 let momentReplyRunning = false;
 const assistantActionChecks = new Set();
+let phoneHistoryEntry = false;
+let phoneClosingFromHistory = false;
 
 function sortConversations() {
   state.conversations.sort((a, b) => {
@@ -1127,12 +1146,26 @@ function applyAppearance() {
   const accent = settings.accentColor || DEFAULT_THEME.accentColor;
   const userBubble = settings.userBubbleColor || DEFAULT_THEME.userBubbleColor;
   const aiBubble = settings.aiBubbleColor || DEFAULT_THEME.aiBubbleColor;
+  const appBackground = ensureLightColor(
+    settings.appBackgroundColor || DEFAULT_THEME.appBackgroundColor,
+    225,
+  );
   const root = document.documentElement;
   const set = (name, value) => root.style.setProperty(name, value);
   const accentDeep = mixHexColors(accent, '#1f1512', 0.28);
   const accentSoft = mixHexColors(accent, '#ffffff', 0.74);
   const accentWash = mixHexColors(accent, '#ffffff', 0.88);
   const aiDark = isDarkColor(aiBubble);
+  set('--paper', appBackground);
+  set('--paper-2', mixHexColors(appBackground, accent, 0.08));
+  set('--surface', mixHexColors(appBackground, '#ffffff', 0.72));
+  set('--surface-2', mixHexColors(appBackground, '#ffffff', 0.45));
+  set('--line', mixHexColors(appBackground, accent, 0.16));
+  set('--line-strong', mixHexColors(appBackground, accent, 0.28));
+  set('--shell', mixHexColors(appBackground, '#000000', 0.08));
+  set('--paper-glass', hexToRgba(appBackground, 0.92));
+  set('--paper-glass-soft', hexToRgba(appBackground, 0.82));
+  set('--chat-bg-overlay', hexToRgba(appBackground, 0.42));
   set('--theme-accent', accent);
   set('--theme-accent-deep', accentDeep);
   set('--theme-accent-soft', accentSoft);
@@ -1143,12 +1176,39 @@ function applyAppearance() {
   set('--theme-ai-bubble', aiBubble);
   set('--theme-ai-ink', readableInk(aiBubble, '#3e3430', '#fffaf4'));
   set('--theme-ai-muted', aiDark ? '#eadbd0' : '#5f5049');
-  set('--theme-ai-border', aiDark ? 'rgba(255,255,255,0.18)' : '#eadfd5');
+  set(
+    '--theme-ai-border',
+    aiDark ? 'rgba(255,255,255,0.18)' : mixHexColors(aiBubble, accent, 0.2),
+  );
   set('--theme-ai-code-bg', aiDark ? 'rgba(255,255,255,0.15)' : 'rgba(142,80,75,0.08)');
   set('--theme-ai-code-ink', aiDark ? '#ffe8d8' : '#6f3935');
   set('--theme-ai-link', aiDark ? mixHexColors(accent, '#ffffff', 0.35) : accentDeep);
-  set('--theme-ai-table-bg', aiDark ? 'rgba(255,255,255,0.12)' : '#f0e5da');
+  set(
+    '--theme-ai-table-bg',
+    aiDark ? 'rgba(255,255,255,0.12)' : mixHexColors(aiBubble, appBackground, 0.55),
+  );
   set('--theme-ai-quote', aiDark ? mixHexColors(accent, '#ffffff', 0.55) : accentSoft);
+  const phoneBase = ensureDarkColor(
+    settings.phoneBackgroundColor || DEFAULT_THEME.phoneBackgroundColor,
+    125,
+  );
+  const phoneDark = mixHexColors(phoneBase, '#120b10', 0.55);
+  const phoneLight = mixHexColors(phoneBase, '#f3b99d', 0.78);
+  set('--phone-bg-base', phoneBase);
+  set('--phone-bg-dark', phoneDark);
+  set('--phone-bg-light', phoneLight);
+  set('--phone-glow', hexToRgba(mixHexColors(phoneBase, '#ffd7b0', 0.65), 0.55));
+  set('--phone-deep', hexToRgba(mixHexColors(phoneBase, '#160d14', 0.45), 0.45));
+  if (refs.phoneDisplay) {
+    const phoneImage = settings.phoneBackgroundImage || '';
+    if (phoneImage) {
+      root.style.setProperty('--phone-bg-image', `url("${phoneImage}")`);
+      refs.phoneDisplay.classList.add('has-phone-bg-image');
+    } else {
+      root.style.removeProperty('--phone-bg-image');
+      refs.phoneDisplay.classList.remove('has-phone-bg-image');
+    }
+  }
   if (refs.chatScroll) {
     const background = settings.chatBackground || '';
     if (background) {
@@ -1169,7 +1229,9 @@ function updateThemePresetState() {
       Boolean(preset) &&
       state.settings.accentColor === preset.colors.accentColor &&
       state.settings.userBubbleColor === preset.colors.userBubbleColor &&
-      state.settings.aiBubbleColor === preset.colors.aiBubbleColor;
+      state.settings.aiBubbleColor === preset.colors.aiBubbleColor &&
+      state.settings.appBackgroundColor === preset.colors.appBackgroundColor &&
+      state.settings.phoneBackgroundColor === preset.colors.phoneBackgroundColor;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
   }
@@ -1179,6 +1241,12 @@ function syncThemeColorInputs() {
   if (refs.inputAccentColor) refs.inputAccentColor.value = state.settings.accentColor;
   if (refs.inputUserBubbleColor) refs.inputUserBubbleColor.value = state.settings.userBubbleColor;
   if (refs.inputAiBubbleColor) refs.inputAiBubbleColor.value = state.settings.aiBubbleColor;
+  if (refs.inputAppBackgroundColor) {
+    refs.inputAppBackgroundColor.value = state.settings.appBackgroundColor;
+  }
+  if (refs.inputPhoneBackgroundColor) {
+    refs.inputPhoneBackgroundColor.value = state.settings.phoneBackgroundColor;
+  }
   updateThemePresetState();
 }
 
@@ -1200,9 +1268,12 @@ function buildThemePresets() {
       state.settings.accentColor = preset.colors.accentColor;
       state.settings.userBubbleColor = preset.colors.userBubbleColor;
       state.settings.aiBubbleColor = preset.colors.aiBubbleColor;
+      state.settings.appBackgroundColor = preset.colors.appBackgroundColor;
+      state.settings.phoneBackgroundColor = preset.colors.phoneBackgroundColor;
       if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
       applyAppearance();
       syncThemeColorInputs();
+      updatePhoneBackgroundPreview();
     });
     refs.themePresets.append(button);
   }
@@ -1230,7 +1301,32 @@ function renderAppearanceSettings() {
     refs.previewChatBackground.classList.remove('has-image');
     refs.previewChatBackground.textContent = '默认';
   }
+  updatePhoneBackgroundPreview();
   syncThemeColorInputs();
+}
+
+function updatePhoneBackgroundPreview() {
+  if (!refs.previewPhoneBackground) return;
+  const phoneColor = ensureDarkColor(
+    state.settings.phoneBackgroundColor || DEFAULT_THEME.phoneBackgroundColor,
+    125,
+  );
+  const image = state.settings.phoneBackgroundImage || '';
+  if (image) {
+    refs.previewPhoneBackground.style.background =
+      `linear-gradient(rgba(18, 10, 16, 0.28), rgba(18, 10, 16, 0.28)), url("${image}") center / cover no-repeat`;
+    refs.previewPhoneBackground.classList.add('has-image');
+    refs.previewPhoneBackground.textContent = '';
+    refs.previewPhoneBackground.style.color = '';
+  } else {
+    const dark = mixHexColors(phoneColor, '#120b10', 0.55);
+    const light = mixHexColors(phoneColor, '#f3b99d', 0.78);
+    refs.previewPhoneBackground.style.background =
+      `linear-gradient(160deg, ${dark} 0%, ${phoneColor} 48%, ${light} 100%)`;
+    refs.previewPhoneBackground.classList.remove('has-image');
+    refs.previewPhoneBackground.textContent = '默认';
+    refs.previewPhoneBackground.style.color = readableInk(phoneColor, '#3e3430', '#fffaf4');
+  }
 }
 
 function pickAppearanceImage(mode) {
@@ -1259,12 +1355,18 @@ async function handleAppearanceFileSelection(event) {
   setAppearanceStatus('正在处理图片…');
   try {
     const options =
-      mode === 'background'
+      mode === 'background' || mode === 'phone-background'
         ? { maxEdge: 1600, quality: 0.8, maxBytes: 900000, minEdge: 640 }
         : { maxEdge: 256, quality: 0.85, maxBytes: 180000, minEdge: 128 };
     const compressed = await compressImageFile(file, options);
     const field =
-      mode === 'ai' ? 'aiAvatar' : mode === 'user' ? 'userAvatar' : 'chatBackground';
+      mode === 'ai'
+        ? 'aiAvatar'
+        : mode === 'user'
+          ? 'userAvatar'
+          : mode === 'phone-background'
+            ? 'phoneBackgroundImage'
+            : 'chatBackground';
     const previous = state.settings[field];
     state.settings[field] = compressed.dataUrl;
     if (!saveSettings(state.settings)) {
@@ -1287,7 +1389,13 @@ async function handleAppearanceFileSelection(event) {
 function clearAppearanceImage(mode) {
   if (state.appearanceBusy) return;
   const field =
-    mode === 'ai' ? 'aiAvatar' : mode === 'user' ? 'userAvatar' : 'chatBackground';
+    mode === 'ai'
+      ? 'aiAvatar'
+      : mode === 'user'
+        ? 'userAvatar'
+        : mode === 'phone-background'
+          ? 'phoneBackgroundImage'
+          : 'chatBackground';
   const previous = state.settings[field];
   state.settings[field] = '';
   if (!saveSettings(state.settings)) {
@@ -1994,7 +2102,23 @@ function openPhone() {
     state.phoneView = 'home';
     state.momentSearchOpen = false;
     refs.dialogPhone.showModal();
+    document.body.classList.add('phone-open');
+    if (!phoneHistoryEntry) {
+      history.pushState({ ...(history.state || {}), xiaowoPhone: true }, '', location.href);
+      phoneHistoryEntry = true;
+    }
   }
+  renderPhone();
+}
+
+function restorePhoneFromHistory() {
+  if (!refs.dialogPhone || refs.dialogPhone.open) return;
+  if (!history.state || !history.state.xiaowoPhone) return;
+  phoneHistoryEntry = true;
+  state.phoneView = 'home';
+  state.momentSearchOpen = false;
+  refs.dialogPhone.showModal();
+  document.body.classList.add('phone-open');
   renderPhone();
 }
 
@@ -3348,7 +3472,7 @@ function renderConversationList() {
     preview.className = 'conv-preview';
     const last = conversation.messages[conversation.messages.length - 1];
     preview.textContent = last
-      ? clampText(plainPreview(messagePreviewText(last)), 64)
+      ? clampText(plainPreview(messagePreviewText(last)), 24)
       : '还没有消息';
     main.append(titleRow, preview);
     main.addEventListener('click', () => {
@@ -4860,6 +4984,11 @@ function bindEvents() {
       pickAppearanceImage('background'),
     );
   }
+  if (refs.btnPickPhoneBackground) {
+    refs.btnPickPhoneBackground.addEventListener('click', () =>
+      pickAppearanceImage('phone-background'),
+    );
+  }
   if (refs.btnClearAiAvatar) {
     refs.btnClearAiAvatar.addEventListener('click', () => clearAppearanceImage('ai'));
   }
@@ -4871,6 +5000,11 @@ function bindEvents() {
       clearAppearanceImage('background'),
     );
   }
+  if (refs.btnClearPhoneBackground) {
+    refs.btnClearPhoneBackground.addEventListener('click', () =>
+      clearAppearanceImage('phone-background'),
+    );
+  }
   if (refs.inputAppearanceFile) {
     refs.inputAppearanceFile.addEventListener('change', handleAppearanceFileSelection);
   }
@@ -4878,6 +5012,8 @@ function bindEvents() {
     [refs.inputAccentColor, 'accentColor'],
     [refs.inputUserBubbleColor, 'userBubbleColor'],
     [refs.inputAiBubbleColor, 'aiBubbleColor'],
+    [refs.inputAppBackgroundColor, 'appBackgroundColor'],
+    [refs.inputPhoneBackgroundColor, 'phoneBackgroundColor'],
   ]) {
     if (!input) continue;
     input.addEventListener('input', () => {
@@ -4885,6 +5021,7 @@ function bindEvents() {
       if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
       applyAppearance();
       updateThemePresetState();
+      updatePhoneBackgroundPreview();
     });
   }
   if (refs.btnResetTheme) {
@@ -4892,10 +5029,13 @@ function bindEvents() {
       state.settings.accentColor = DEFAULT_THEME.accentColor;
       state.settings.userBubbleColor = DEFAULT_THEME.userBubbleColor;
       state.settings.aiBubbleColor = DEFAULT_THEME.aiBubbleColor;
+      state.settings.appBackgroundColor = DEFAULT_THEME.appBackgroundColor;
+      state.settings.phoneBackgroundColor = DEFAULT_THEME.phoneBackgroundColor;
       if (!saveSettings(state.settings)) showToast('颜色没存下，稍后再试');
       applyAppearance();
       syncThemeColorInputs();
       updateThemePresetState();
+      updatePhoneBackgroundPreview();
     });
   }
   if (refs.btnEditMessageSave) {
@@ -4940,9 +5080,14 @@ function bindEvents() {
   refs.dialogSettings.addEventListener('close', handleSettingsClosed);
   refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
   refs.dialogPhone.addEventListener('close', () => {
+    document.body.classList.remove('phone-open');
     state.phoneView = 'home';
     state.momentSearch = '';
     state.momentSearchOpen = false;
+    const shouldLeaveHistory = phoneHistoryEntry && !phoneClosingFromHistory;
+    phoneHistoryEntry = false;
+    phoneClosingFromHistory = false;
+    if (shouldLeaveHistory) history.back();
   });
   refs.dialogEditText.addEventListener('close', () => {
     if (editTextResolver) {
@@ -4993,6 +5138,13 @@ function bindEvents() {
 
   window.addEventListener('online', updateOnlineState);
   window.addEventListener('offline', updateOnlineState);
+  window.addEventListener('popstate', () => {
+    if (refs.dialogPhone.open && phoneHistoryEntry) {
+      phoneClosingFromHistory = true;
+      phoneHistoryEntry = false;
+      refs.dialogPhone.close();
+    }
+  });
 
   window.addEventListener('beforeinstallprompt', (event) => {
     event.preventDefault();
@@ -5084,6 +5236,7 @@ async function init() {
       scrollToBottom(true);
     });
   }
+  restorePhoneFromHistory();
   if (loadFailed) showToast('读不出旧记录，试试刷新或换 Chrome 打开');
   if (memoryLoadFailed) showToast('记忆读不出来，刷新再试试');
   if (phoneLoadFailed) showToast('小手机里的数据读不出来，刷新再试试');

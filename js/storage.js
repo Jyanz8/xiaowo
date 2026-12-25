@@ -342,6 +342,18 @@ function normalizeSettings(input = {}) {
     accentColor: cleanHexColor(source.accentColor, DEFAULT_THEME.accentColor),
     userBubbleColor: cleanHexColor(source.userBubbleColor, DEFAULT_THEME.userBubbleColor),
     aiBubbleColor: cleanHexColor(source.aiBubbleColor, DEFAULT_THEME.aiBubbleColor),
+    appBackgroundColor: cleanHexColor(
+      source.appBackgroundColor,
+      DEFAULT_THEME.appBackgroundColor,
+    ),
+    phoneBackgroundColor: cleanHexColor(
+      source.phoneBackgroundColor,
+      DEFAULT_THEME.phoneBackgroundColor,
+    ),
+    phoneBackgroundImage: cleanImageData(
+      source.phoneBackgroundImage,
+      CHAT_BACKGROUND_MAX_CHARS,
+    ),
   };
 }
 
@@ -696,6 +708,9 @@ export function createBackup(conversations, settings, memory = {}, phone = {}) {
       accentColor: normalized.accentColor,
       userBubbleColor: normalized.userBubbleColor,
       aiBubbleColor: normalized.aiBubbleColor,
+      appBackgroundColor: normalized.appBackgroundColor,
+      phoneBackgroundColor: normalized.phoneBackgroundColor,
+      phoneBackgroundImage: normalized.phoneBackgroundImage,
     },
   };
 }
@@ -804,6 +819,24 @@ export function parseBackup(text) {
       settings.aiBubbleColor = cleanHexColor(
         data.settings.aiBubbleColor,
         DEFAULT_THEME.aiBubbleColor,
+      );
+    }
+    if (typeof data.settings.appBackgroundColor === 'string') {
+      settings.appBackgroundColor = cleanHexColor(
+        data.settings.appBackgroundColor,
+        DEFAULT_THEME.appBackgroundColor,
+      );
+    }
+    if (typeof data.settings.phoneBackgroundColor === 'string') {
+      settings.phoneBackgroundColor = cleanHexColor(
+        data.settings.phoneBackgroundColor,
+        DEFAULT_THEME.phoneBackgroundColor,
+      );
+    }
+    if (typeof data.settings.phoneBackgroundImage === 'string') {
+      settings.phoneBackgroundImage = cleanImageData(
+        data.settings.phoneBackgroundImage,
+        CHAT_BACKGROUND_MAX_CHARS,
       );
     }
   }
