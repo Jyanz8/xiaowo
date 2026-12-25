@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.deepseek.com; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    />
+    <meta name="theme-color" content="#F7F1EA" />
+    <meta name="description" content="小窝：一个只属于你的本地 AI 聊天小窝。" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="小窝" />
+    <title>小窝</title>
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/png" href="./icons/favicon-32.png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar">
+        <button class="icon-btn" id="btn-menu" type="button" aria-label="对话列表"></button>
+        <div class="topbar-center">
+          <div class="topbar-title" id="header-title">新对话</div>
+          <div class="topbar-sub" id="header-sub">阿深</div>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-btn" id="btn-new-chat" type="button" aria-label="新对话"></button>
+          <button class="icon-btn" id="btn-settings" type="button" aria-label="设置"></button>
+        </div>
+      </header>
+
+      <div class="offline-banner" id="offline-banner" hidden>现在没网，只能看旧记录</div>
+
+      <main class="chat-scroll" id="chat-scroll">
+        <div class="messages" id="messages"></div>
+        <section class="empty-state" id="empty-state" hidden>
+          <div class="empty-mark" aria-hidden="true">
+            <img src="./icons/icon-192.png" alt="" />
+          </div>
+          <div class="empty-kicker">小窝</div>
+          <h1 class="empty-title" id="empty-title">和阿深说点什么</h1>
+          <p class="empty-text" id="empty-text">聊天会留在这台手机里。想说的时候，就从这里开始。</p>
+          <div class="prompt-chips" id="prompt-chips">
+            <button class="chip" type="button" data-prompt="今天过得怎么样？">今天过得怎么样</button>
+            <button class="chip" type="button" data-prompt="陪我待一会儿">陪我待一会儿</button>
+            <button class="chip" type="button" data-prompt="我有点睡不着">我有点睡不着</button>
+          </div>
+          <button class="primary-btn empty-key-btn" id="empty-key-btn" type="button" hidden>
+            去设置 API key
+          </button>
+        </section>
+      </main>
+
+      <footer class="composer">
+        <div class="composer-inner">
+          <textarea
+            class="composer-input"
+            id="input"
+            rows="1"
+            maxlength="12000"
+            placeholder="说点什么…"
+            aria-label="输入消息"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          ></textarea>
+          <button class="send-btn" id="btn-send" type="button" aria-label="发送"></button>
+          <button class="send-btn stop-btn" id="btn-stop" type="button" aria-label="停止回复" hidden></button>
+        </div>
+      </footer>
+    </div>
+
+    <dialog class="sheet" id="dialog-conversations" aria-labelledby="conversations-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker">小窝</div>
+            <h2 class="sheet-title" id="conversations-title">对话</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>关闭</button>
+        </header>
+        <div class="sheet-body">
+          <button class="primary-btn new-chat-btn" id="btn-new-chat-sheet" type="button">新对话</button>
+          <p class="status-line" id="list-status" hidden></p>
+          <div class="conv-list" id="conv-list" role="list"></div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" id="dialog-settings" aria-labelledby="settings-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker">小窝</div>
+            <h2 class="sheet-title" id="settings-title">设置</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>完成</button>
+        </header>
+        <div class="sheet-body settings-body">
+          <section class="settings-section">
+            <div class="section-head">
+              <h3>连接 DeepSeek</h3>
+              <button class="small-btn" id="btn-test-key" type="button">测试连接</button>
+            </div>
+            <div class="field">
+              <label class="field-label" for="input-key">API key</label>
+              <div class="key-row">
+                <input
+                  class="text-input"
+                  id="input-key"
+                  type="password"
+                  inputmode="text"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="sk-..."
+                />
+                <button class="icon-btn eye-btn" id="btn-toggle-key" type="button" aria-label="显示 API key"></button>
+              </div>
+              <p class="field-help">
+                只存在这台手机里，不会写进网页文件，也不会进备份。
+                <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">去哪里拿 key</a>
+              </p>
+              <p class="test-result" id="test-result" hidden></p>
+            </div>
+            <div class="field">
+              <label class="field-label" for="input-model">模型</label>
+              <select class="text-input" id="input-model"></select>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>它</h3>
+            <div class="field">
+              <label class="field-label" for="input-name">名字</label>
+              <input class="text-input" id="input-name" type="text" maxlength="24" autocomplete="off" placeholder="阿深" />
+            </div>
+            <div class="field">
+              <label class="field-label" for="input-persona">它是谁、怎么说话</label>
+              <textarea
+                class="text-input persona-input"
+                id="input-persona"
+                rows="5"
+                maxlength="4000"
+                placeholder="比如：你是我的男朋友，叫阿深。说话温柔，偶尔有点小脾气，会主动问我今天过得怎么样。"
+              ></textarea>
+              <p class="field-help">不填就用默认的温和聊天风格。这里写的内容会随每次对话一起发给 DeepSeek。</p>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>数据</h3>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">导出备份</div>
+                <div class="setting-desc">把所有对话和人设存成一个文件，不含 API key。</div>
+              </div>
+              <button class="small-btn" id="btn-export" type="button">导出</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">导入备份</div>
+                <div class="setting-desc">用备份文件替换手机里现在的对话。</div>
+              </div>
+              <button class="small-btn" id="btn-import" type="button">导入</button>
+            </div>
+            <p class="status-line" id="data-status" hidden></p>
+            <p class="field-help" id="export-note">上次导出：还没有导出过。</p>
+            <p class="field-help">
+              聊天记录只留在这台手机的浏览器里。清掉这个网站的“数据”、卸载或换手机，记录就会没；换手机前一定先导出。每次只把最近一段对话发给 DeepSeek，旧记录还在手机里。
+            </p>
+            <input id="input-import-file" type="file" accept=".json,application/json" hidden />
+          </section>
+
+          <section class="settings-section">
+            <h3>装在手机桌面</h3>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name" id="install-name">添加到主屏幕</div>
+                <div class="setting-desc" id="install-desc">装好后打开就像 App 一样。</div>
+              </div>
+              <button class="small-btn" id="btn-install" type="button" hidden>安装</button>
+            </div>
+          </section>
+
+          <p class="settings-foot" id="settings-foot"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="mini-dialog" id="dialog-actions" aria-labelledby="actions-title">
+      <div class="mini-inner">
+        <div class="mini-title" id="actions-title">对话</div>
+        <div class="action-stack" id="action-stack"></div>
+        <button class="ghost-btn" id="btn-actions-cancel" type="button" data-close-dialog>取消</button>
+      </div>
+    </dialog>
+
+    <dialog class="mini-dialog" id="dialog-rename" aria-labelledby="rename-title">
+      <div class="mini-inner">
+        <label class="mini-title" id="rename-title" for="rename-input">改个名字</label>
+        <input class="text-input" id="rename-input" type="text" maxlength="60" autocomplete="off" />
+        <div class="mini-actions">
+          <button class="ghost-btn" type="button" data-close-dialog>取消</button>
+          <button class="primary-btn" id="btn-rename-save" type="button">好</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="mini-dialog" id="dialog-confirm" aria-labelledby="confirm-title">
+      <div class="mini-inner">
+        <div class="mini-title" id="confirm-title">确认</div>
+        <p class="mini-text" id="confirm-text"></p>
+        <div class="mini-actions">
+          <button class="ghost-btn" type="button" data-close-dialog>取消</button>
+          <button class="primary-btn" id="btn-confirm-ok" type="button">确定</button>
+        </div>
+      </div>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <noscript>
+      <p class="noscript">小窝需要启用 JavaScript 才能使用。</p>
+    </noscript>
+
+    <script src="./vendor/marked.umd.js"></script>
+    <script src="./vendor/purify.min.js"></script>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
