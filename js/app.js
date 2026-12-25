@@ -2134,11 +2134,6 @@ function buildMomentCard(moment) {
     main.append(commentsBox);
   }
 
-  const details = document.createElement('details');
-  details.className = 'moment-comment-details';
-  const summary = document.createElement('summary');
-  summary.textContent = '留言';
-  details.append(summary);
   const form = makeNode('div', 'moment-comment-form');
   const input = makeNode('input', 'text-input moment-comment-input');
   input.type = 'text';
@@ -2157,11 +2152,7 @@ function buildMomentCard(moment) {
     addMomentComment(moment.id, text);
   });
   form.append(input, send);
-  details.append(form);
-  details.addEventListener('toggle', () => {
-    if (details.open) input.focus();
-  });
-  main.append(details);
+  main.append(form);
   card.append(avatar, main);
   return card;
 }

@@ -357,25 +357,17 @@
 
     <dialog class="sheet phone-sheet" id="dialog-phone" aria-label="小手机">
       <div class="phone-stage">
-        <button class="phone-close" id="btn-phone-close" type="button" aria-label="关闭小手机" data-close-dialog></button>
-        <div class="phone-device">
-          <div class="phone-display">
-            <div class="phone-statusbar">
-              <span class="phone-status-time" id="phone-status-time">--:--</span>
-              <span class="phone-status-island" aria-hidden="true"></span>
-              <span class="phone-status-icons" aria-hidden="true">
-                <span class="phone-signal"><i></i><i></i><i></i><i></i></span>
-                <span class="phone-battery"></span>
-              </span>
-            </div>
-            <div class="phone-appbar" id="phone-appbar" hidden>
-              <button class="phone-appbar-back" id="btn-phone-back" type="button" aria-label="返回"></button>
-              <div class="phone-title" id="phone-title">小手机</div>
-              <div class="phone-appbar-right" id="phone-appbar-right"></div>
-            </div>
-            <div class="phone-screen" id="phone-screen"></div>
-            <div class="phone-home-indicator" aria-hidden="true"></div>
+        <div class="phone-display">
+          <div class="phone-statusbar">
+            <span class="phone-status-time" id="phone-status-time">--:--</span>
+            <button class="phone-status-close" id="btn-phone-close" type="button" aria-label="关闭小手机" data-close-dialog></button>
           </div>
+          <div class="phone-appbar" id="phone-appbar" hidden>
+            <button class="phone-appbar-back" id="btn-phone-back" type="button" aria-label="返回"></button>
+            <div class="phone-title" id="phone-title">小手机</div>
+            <div class="phone-appbar-right" id="phone-appbar-right"></div>
+          </div>
+          <div class="phone-screen" id="phone-screen"></div>
         </div>
       </div>
     </dialog>
