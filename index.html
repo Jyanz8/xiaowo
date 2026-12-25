@@ -29,10 +29,14 @@
         <button class="icon-btn" id="btn-menu" type="button" aria-label="对话列表"></button>
         <div class="topbar-center">
           <div class="topbar-title" id="header-title">新对话</div>
-          <div class="topbar-sub" id="header-sub">阿深</div>
+          <div class="topbar-sub" id="header-sub">DeepSeek</div>
         </div>
         <div class="topbar-actions">
           <button class="icon-btn" id="btn-new-chat" type="button" aria-label="新对话"></button>
+          <button class="icon-btn" id="btn-memory" type="button" aria-label="记忆">
+            <span class="icon-slot" id="btn-memory-icon"></span>
+            <span class="icon-badge" id="memory-badge" hidden></span>
+          </button>
           <button class="icon-btn" id="btn-settings" type="button" aria-label="设置"></button>
         </div>
       </header>
@@ -46,7 +50,7 @@
             <img src="./icons/icon-192.png" alt="" />
           </div>
           <div class="empty-kicker">小窝</div>
-          <h1 class="empty-title" id="empty-title">和阿深说点什么</h1>
+          <h1 class="empty-title" id="empty-title">想聊点什么</h1>
           <p class="empty-text" id="empty-text">聊天会留在这台手机里。想说的时候，就从这里开始。</p>
           <div class="prompt-chips" id="prompt-chips">
             <button class="chip" type="button" data-prompt="今天过得怎么样？">今天过得怎么样</button>
@@ -140,19 +144,51 @@
           <section class="settings-section">
             <h3>它</h3>
             <div class="field">
-              <label class="field-label" for="input-name">名字</label>
-              <input class="text-input" id="input-name" type="text" maxlength="24" autocomplete="off" placeholder="阿深" />
+              <label class="field-label" for="input-name">名字（可选）</label>
+              <input
+                class="text-input"
+                id="input-name"
+                type="text"
+                maxlength="40"
+                autocomplete="off"
+                placeholder="想怎么称呼它"
+              />
             </div>
             <div class="field">
-              <label class="field-label" for="input-persona">它是谁、怎么说话</label>
+              <label class="field-label" for="input-persona">说话方式（可选）</label>
               <textarea
                 class="text-input persona-input"
                 id="input-persona"
                 rows="5"
                 maxlength="4000"
-                placeholder="比如：你是我的男朋友，叫阿深。说话温柔，偶尔有点小脾气，会主动问我今天过得怎么样。"
+                placeholder="只写你希望它怎么说话；可以留空。"
               ></textarea>
-              <p class="field-help">不填就用默认的温和聊天风格。这里写的内容会随每次对话一起发给 DeepSeek。</p>
+              <p class="field-help">
+                不填就不加角色设定。记忆请放到记忆页的「底稿」里；这里只放说话方式。
+              </p>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3>记忆</h3>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">自动整理</div>
+                <div class="setting-desc">
+                  聊长了自动把旧对话做成小结，并提炼候选笔记；原文不删。会多用一点 DeepSeek 额度。
+                </div>
+              </div>
+              <label class="switch" aria-label="自动整理">
+                <input type="checkbox" id="input-auto-memory" aria-label="自动整理" />
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-name">我们的底稿、锚和笔记</div>
+                <div class="setting-desc">底稿由你写；锚是你钉住的原话；笔记要你点「保留」。</div>
+              </div>
+              <button class="small-btn" id="btn-open-memory" type="button">打开</button>
             </div>
           </section>
 
@@ -161,21 +197,21 @@
             <div class="setting-row">
               <div>
                 <div class="setting-name">导出备份</div>
-                <div class="setting-desc">把所有对话和人设存成一个文件，不含 API key。</div>
+                <div class="setting-desc">把所有对话、记忆和人设存成一个文件，不含 API key。</div>
               </div>
               <button class="small-btn" id="btn-export" type="button">导出</button>
             </div>
             <div class="setting-row">
               <div>
                 <div class="setting-name">导入备份</div>
-                <div class="setting-desc">用备份文件替换手机里现在的对话。</div>
+                <div class="setting-desc">用备份文件替换手机里现在的对话；带记忆的备份也会恢复记忆。</div>
               </div>
               <button class="small-btn" id="btn-import" type="button">导入</button>
             </div>
             <p class="status-line" id="data-status" hidden></p>
             <p class="field-help" id="export-note">上次导出：还没有导出过。</p>
             <p class="field-help">
-              聊天记录只留在这台手机的浏览器里。清掉这个网站的“数据”、卸载或换手机，记录就会没；换手机前一定先导出。每次只把最近一段对话发给 DeepSeek，旧记录还在手机里。
+              聊天记录和记忆只留在这台手机的浏览器里。清掉这个网站的“数据”、卸载或换手机，记录就会没；换手机前一定先导出。每次只把最近一段对话和记忆发给 DeepSeek，旧记录还在手机里。
             </p>
             <input id="input-import-file" type="file" accept=".json,application/json" hidden />
           </section>
@@ -192,6 +228,126 @@
           </section>
 
           <p class="settings-foot" id="settings-foot"></p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" id="dialog-memory" aria-labelledby="memory-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker">小窝</div>
+            <h2 class="sheet-title" id="memory-title">记忆</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>关闭</button>
+        </header>
+        <div class="sheet-body memory-body">
+          <div class="memory-tabs" role="tablist" aria-label="记忆分类">
+            <button
+              class="memory-tab"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-memory-tab="doc"
+            >
+              底稿
+            </button>
+            <button
+              class="memory-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-memory-tab="anchors"
+            >
+              锚 <span id="memory-anchor-count"></span>
+            </button>
+            <button
+              class="memory-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-memory-tab="notes"
+            >
+              笔记 <span id="memory-note-count"></span>
+              <span class="tab-dot" id="memory-pending-dot" hidden></span>
+            </button>
+            <button
+              class="memory-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-memory-tab="summaries"
+            >
+              小结 <span id="memory-summary-count"></span>
+            </button>
+          </div>
+          <input
+            class="text-input memory-search"
+            id="memory-search"
+            type="search"
+            placeholder="搜记忆…"
+            aria-label="搜索记忆"
+            autocomplete="off"
+          />
+          <section class="memory-panel" id="memory-panel-doc">
+            <p class="field-help">
+              这里放你们之间固定不变的事：怎么称呼、关系、约定、重要的人。你写什么，它每次都会读到；不会被自动改写。
+            </p>
+            <textarea
+              class="text-input memory-doc-input"
+              id="memory-doc-input"
+              maxlength="20000"
+              placeholder="把你们的底稿写在这里…"
+            ></textarea>
+            <p class="field-help">底稿越长，每次对话越贵；建议只放最稳定、最重要的部分。</p>
+            <p class="status-line" id="memory-doc-status" hidden></p>
+          </section>
+          <section class="memory-panel" id="memory-panel-anchors" hidden>
+            <div class="memory-list" id="memory-anchor-list"></div>
+          </section>
+          <section class="memory-panel" id="memory-panel-notes" hidden>
+            <div class="memory-list" id="memory-note-list"></div>
+          </section>
+          <section class="memory-panel" id="memory-panel-summaries" hidden>
+            <div class="memory-list" id="memory-summary-list"></div>
+          </section>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" id="dialog-edit-text" aria-labelledby="edit-text-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker">小窝</div>
+            <h2 class="sheet-title" id="edit-text-title">编辑</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>取消</button>
+        </header>
+        <div class="sheet-body">
+          <textarea
+            class="text-input memory-edit-input"
+            id="edit-text-input"
+            rows="10"
+            maxlength="8000"
+          ></textarea>
+          <p class="field-help" id="edit-text-help" hidden></p>
+          <button class="primary-btn" id="btn-edit-text-save" type="button">保存</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet" id="dialog-source" aria-labelledby="source-title">
+      <div class="sheet-inner">
+        <header class="sheet-header">
+          <div>
+            <div class="sheet-kicker" id="source-kicker">旧对话</div>
+            <h2 class="sheet-title" id="source-title">原话</h2>
+          </div>
+          <button class="text-btn" type="button" data-close-dialog>关闭</button>
+        </header>
+        <div class="sheet-body">
+          <div class="source-list" id="source-list"></div>
         </div>
       </div>
     </dialog>

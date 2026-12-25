@@ -1,27 +1,59 @@
-import { APP_NAME, APP_VERSION, MAX_IMPORT_BYTES, MODELS } from './config.js';
 import {
+  APP_NAME,
+  APP_VERSION,
+  MAX_IMPORT_BYTES,
+  MEMORY_DOC_MAX_CHARS,
+  MODELS,
+} from './config.js';
+import {
+  commitMemoryDigest,
   createBackup,
+  getAllAnchors,
   getAllConversations,
+  getAllNotes,
+  getAllSummaries,
   getActiveConversationId,
   getLastExportAt,
   loadSettings,
   parseBackup,
+  putAnchor,
   putConversation,
+  putNote,
+  putSummary,
+  removeAnchor,
   removeConversation,
-  replaceAllConversations,
+  removeNote,
+  removeSummary,
+  replaceAllData,
   requestPersistentStorage,
   saveSettings,
   setActiveConversationId,
   setLastExportAt,
 } from './storage.js';
-import { ApiError, buildPromptMessages, streamChat, testConnection } from './api.js';
+import {
+  ApiError,
+  buildPromptMessages,
+  createMemoryDigest,
+  streamChat,
+  testConnection,
+} from './api.js';
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
 import {
+  buildMemoryContext,
+  getSummaryThrough,
+  getUnsummarizedMessages,
+  isDuplicateMemoryText,
+  pickSummaryChunk,
+  selectRecentMessages,
+} from './memory.js';
+import {
   clampText,
   collapseWhitespace,
+  customName,
   displayName,
   fileDateStamp,
+  formatDateOnly,
   formatFullTime,
   formatRelativeTime,
   newId,
@@ -34,6 +66,9 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const refs = {
   btnMenu: $('#btn-menu'),
   btnNewChat: $('#btn-new-chat'),
+  btnMemory: $('#btn-memory'),
+  btnMemoryIcon: $('#btn-memory-icon'),
+  memoryBadge: $('#memory-badge'),
   btnSettings: $('#btn-settings'),
   headerTitle: $('#header-title'),
   headerSub: $('#header-sub'),
@@ -58,6 +93,8 @@ const refs = {
   inputModel: $('#input-model'),
   inputName: $('#input-name'),
   inputPersona: $('#input-persona'),
+  inputAutoMemory: $('#input-auto-memory'),
+  btnOpenMemory: $('#btn-open-memory'),
   btnTestKey: $('#btn-test-key'),
   testResult: $('#test-result'),
   btnExport: $('#btn-export'),
@@ -79,12 +116,39 @@ const refs = {
   confirmTitle: $('#confirm-title'),
   confirmText: $('#confirm-text'),
   btnConfirmOk: $('#btn-confirm-ok'),
+  dialogMemory: $('#dialog-memory'),
+  memorySearch: $('#memory-search'),
+  memoryDocInput: $('#memory-doc-input'),
+  memoryDocStatus: $('#memory-doc-status'),
+  memoryDocPanel: $('#memory-panel-doc'),
+  memoryAnchorsPanel: $('#memory-panel-anchors'),
+  memoryNotesPanel: $('#memory-panel-notes'),
+  memorySummariesPanel: $('#memory-panel-summaries'),
+  memoryAnchorList: $('#memory-anchor-list'),
+  memoryNoteList: $('#memory-note-list'),
+  memorySummaryList: $('#memory-summary-list'),
+  memoryAnchorCount: $('#memory-anchor-count'),
+  memoryNoteCount: $('#memory-note-count'),
+  memorySummaryCount: $('#memory-summary-count'),
+  memoryPendingDot: $('#memory-pending-dot'),
+  dialogEditText: $('#dialog-edit-text'),
+  editTextTitle: $('#edit-text-title'),
+  editTextInput: $('#edit-text-input'),
+  editTextHelp: $('#edit-text-help'),
+  btnEditTextSave: $('#btn-edit-text-save'),
+  dialogSource: $('#dialog-source'),
+  sourceKicker: $('#source-kicker'),
+  sourceTitle: $('#source-title'),
+  sourceList: $('#source-list'),
   toast: $('#toast'),
 };
 
 const state = {
   settings: loadSettings(),
   conversations: [],
+  anchors: [],
+  notes: [],
+  summaries: [],
   current: null,
   currentPersisted: false,
   streaming: null,
@@ -93,12 +157,19 @@ const state = {
   installPrompt: null,
   lastExportAt: getLastExportAt(),
   stickToBottom: true,
+  memoryTab: 'doc',
+  memorySearch: '',
+  memoryGeneration: 0,
+  memoryJobActive: false,
+  memoryJobConversationId: null,
 };
 
 let toastTimer = null;
 let dataStatusTimer = null;
+let memoryDocSaveTimer = null;
 let confirmResolver = null;
 let renameResolver = null;
+let editTextResolver = null;
 
 function sortConversations() {
   state.conversations.sort((a, b) => {
@@ -109,7 +180,14 @@ function sortConversations() {
 }
 
 function createEmptyConversation() {
-  return { id: newId(), title: '新对话', createdAt: nowIso(), updatedAt: nowIso(), messages: [] };
+  return {
+    id: newId(),
+    title: '新对话',
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    summaryThrough: 0,
+    messages: [],
+  };
 }
 
 function setActiveConversationFor(conversation) {
@@ -175,17 +253,23 @@ function clearTestResult() {
 function updateHeader() {
   const title = state.current && state.current.title ? state.current.title : '新对话';
   const name = displayName(state.settings.aiName);
+  const hasName = Boolean(customName(state.settings.aiName));
   refs.headerTitle.textContent = title;
   refs.headerSub.textContent = name;
   const hasMessages = Boolean(state.current && state.current.messages.length);
   document.title = hasMessages ? `${title} · ${APP_NAME}` : APP_NAME;
-  refs.input.placeholder = `和${name}说点什么…`;
+  refs.input.placeholder = hasName ? `和${name}说点什么…` : '说点什么…';
 }
 
 function renderEmptyState() {
   const hasKey = Boolean(state.settings.apiKey.trim());
   const name = displayName(state.settings.aiName);
-  refs.emptyTitle.textContent = hasKey ? `和${name}说点什么` : '先把钥匙放进来';
+  const hasName = Boolean(customName(state.settings.aiName));
+  refs.emptyTitle.textContent = hasKey
+    ? hasName
+      ? `和${name}说点什么`
+      : '想聊点什么'
+    : '先把钥匙放进来';
   refs.emptyText.textContent = hasKey
     ? '聊天会留在这台手机里。想说的时候，就从这里开始。'
     : '打开设置，填好 DeepSeek 的 API key，就可以开始聊了。';
@@ -221,9 +305,10 @@ function messageNotes(message) {
   return notes;
 }
 
-function buildMessageElement(message, { isLast = false } = {}) {
+function buildMessageElement(message, { isLast = false, anchored = false } = {}) {
   const row = document.createElement('div');
   row.className = `msg ${message.role === 'assistant' ? 'assistant' : 'user'}`;
+  row.dataset.messageId = message.id;
 
   if (message.role === 'assistant') {
     const avatar = createAssistantAvatar();
@@ -235,6 +320,7 @@ function buildMessageElement(message, { isLast = false } = {}) {
     body.append(bubble);
 
     const notes = messageNotes(message);
+    if (anchored) notes.push('已钉成锚');
     if (notes.length) {
       const note = document.createElement('div');
       note.className = 'msg-note';
@@ -245,6 +331,9 @@ function buildMessageElement(message, { isLast = false } = {}) {
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
     actions.append(createTextButton('复制', () => copyText(message.content)));
+    if (!anchored) {
+      actions.append(createTextButton('钉住', () => pinMessage(message)));
+    }
     if (isLast) {
       actions.append(createTextButton('重说', () => retryLast()));
     }
@@ -257,6 +346,17 @@ function buildMessageElement(message, { isLast = false } = {}) {
     bubble.className = 'bubble';
     bubble.textContent = message.content;
     body.append(bubble);
+    if (anchored) {
+      const note = document.createElement('div');
+      note.className = 'msg-note';
+      note.textContent = '已钉成锚';
+      body.append(note);
+    } else {
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
+      actions.append(createTextButton('钉住', () => pinMessage(message)));
+      body.append(actions);
+    }
     row.append(body);
   }
   return row;
@@ -361,11 +461,13 @@ function renderChat({ scroll = false } = {}) {
   refs.emptyState.hidden = true;
   const errorForCurrent =
     state.error && conversation && state.error.conversationId === conversation.id ? state.error : null;
+  const anchoredIds = new Set(state.anchors.map((anchor) => anchor.messageId).filter(Boolean));
 
   messages.forEach((message, index) => {
     refs.messages.append(
       buildMessageElement(message, {
         isLast: index === messages.length - 1 && !state.streaming,
+        anchored: anchoredIds.has(message.id),
       }),
     );
   });
@@ -467,6 +569,7 @@ function saveSettingsFromInputs() {
   state.settings.model = refs.inputModel.value;
   state.settings.aiName = refs.inputName.value;
   state.settings.persona = refs.inputPersona.value;
+  if (refs.inputAutoMemory) state.settings.autoMemory = refs.inputAutoMemory.checked;
   saveSettings(state.settings);
 }
 
@@ -525,6 +628,7 @@ function fillSettingsFields() {
   refs.inputModel.value = state.settings.model;
   refs.inputName.value = state.settings.aiName || '';
   refs.inputPersona.value = state.settings.persona || '';
+  if (refs.inputAutoMemory) refs.inputAutoMemory.checked = state.settings.autoMemory !== false;
   clearTestResult();
   setDataStatus('', '');
   updateExportNote();
@@ -550,6 +654,568 @@ function handleSettingsClosed() {
     updateComposer();
   }
   if (state.installPrompt) renderInstallSection();
+}
+
+function getPendingNoteCount() {
+  return state.notes.filter((note) => note.status === 'pending').length;
+}
+
+function updateMemoryTabCounts() {
+  const approvedCount = state.notes.filter((note) => note.status === 'approved').length;
+  if (refs.memoryAnchorCount) {
+    refs.memoryAnchorCount.textContent = state.anchors.length ? String(state.anchors.length) : '';
+  }
+  if (refs.memoryNoteCount) {
+    refs.memoryNoteCount.textContent = approvedCount ? String(approvedCount) : '';
+  }
+  if (refs.memorySummaryCount) {
+    refs.memorySummaryCount.textContent = state.summaries.length ? String(state.summaries.length) : '';
+  }
+  if (refs.memoryPendingDot) refs.memoryPendingDot.hidden = getPendingNoteCount() === 0;
+}
+
+function updateMemoryBadge() {
+  const pending = getPendingNoteCount();
+  if (refs.memoryBadge) {
+    refs.memoryBadge.hidden = pending === 0;
+    refs.memoryBadge.textContent = pending > 99 ? '99+' : String(pending);
+  }
+  if (refs.btnMemory) {
+    refs.btnMemory.setAttribute('aria-label', pending ? `记忆，${pending} 条待确认` : '记忆');
+  }
+  updateMemoryTabCounts();
+}
+
+function findConversationForMemory(id) {
+  if (!id) return null;
+  return state.conversations.find((conversation) => conversation.id === id) || null;
+}
+
+function memoryRoleLabel(role) {
+  return role === 'assistant' ? '你' : '对方';
+}
+
+function memoryMatchesQuery(query, ...values) {
+  if (!query) return true;
+  const needle = query.toLowerCase();
+  return values.some((value) => String(value || '').toLowerCase().includes(needle));
+}
+
+function makeMemoryEmpty(text) {
+  const empty = document.createElement('div');
+  empty.className = 'memory-empty';
+  empty.textContent = text;
+  return empty;
+}
+
+function appendMemorySectionTitle(container, title, count) {
+  const row = document.createElement('div');
+  row.className = 'memory-section-title';
+  const label = document.createElement('span');
+  label.textContent = title;
+  row.append(label);
+  if (count) {
+    const countEl = document.createElement('span');
+    countEl.className = 'memory-section-count';
+    countEl.textContent = String(count);
+    row.append(countEl);
+  }
+  container.append(row);
+}
+
+function makeMemoryCard({ tag = '', meta = '', text = '', actions = [] }) {
+  const card = document.createElement('article');
+  card.className = 'memory-card';
+  const head = document.createElement('div');
+  head.className = 'memory-card-head';
+  if (tag) {
+    const tagEl = document.createElement('span');
+    tagEl.className = 'memory-tag';
+    tagEl.textContent = tag;
+    head.append(tagEl);
+  }
+  if (meta) {
+    const metaEl = document.createElement('span');
+    metaEl.className = 'memory-card-meta';
+    metaEl.textContent = meta;
+    head.append(metaEl);
+  }
+  const textEl = document.createElement('div');
+  textEl.className = 'memory-card-text';
+  textEl.textContent = text;
+  card.append(head, textEl);
+  if (actions.length) {
+    const actionsEl = document.createElement('div');
+    actionsEl.className = 'memory-card-actions';
+    for (const action of actions) {
+      actionsEl.append(
+        createTextButton(action.label, action.onClick, action.className || 'small-btn'),
+      );
+    }
+    card.append(actionsEl);
+  }
+  return card;
+}
+
+function openMemory({ tab = '' } = {}) {
+  if (!refs.dialogMemory || refs.dialogMemory.open) {
+    if (tab && refs.dialogMemory && refs.dialogMemory.open) {
+      state.memoryTab = tab;
+      renderMemoryPage();
+    }
+    return;
+  }
+  const hasDoc = Boolean((state.settings.memoryDoc || '').trim());
+  state.memoryTab = tab || (getPendingNoteCount() ? 'notes' : hasDoc ? 'anchors' : 'doc');
+  state.memorySearch = '';
+  if (refs.memorySearch) refs.memorySearch.value = '';
+  if (refs.memoryDocInput) refs.memoryDocInput.value = state.settings.memoryDoc || '';
+  if (refs.memoryDocStatus) {
+    refs.memoryDocStatus.hidden = true;
+    refs.memoryDocStatus.textContent = '';
+  }
+  refs.dialogMemory.showModal();
+  renderMemoryPage();
+}
+
+function openMemoryFromSettings() {
+  if (refs.dialogSettings.open) refs.dialogSettings.close();
+  requestAnimationFrame(() => openMemory());
+}
+
+function renderMemoryPage() {
+  if (!refs.dialogMemory) return;
+  const tabs = refs.dialogMemory.querySelectorAll('[data-memory-tab]');
+  for (const tabButton of tabs) {
+    const active = tabButton.getAttribute('data-memory-tab') === state.memoryTab;
+    tabButton.classList.toggle('active', active);
+    tabButton.setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+  const panels = {
+    doc: refs.memoryDocPanel,
+    anchors: refs.memoryAnchorsPanel,
+    notes: refs.memoryNotesPanel,
+    summaries: refs.memorySummariesPanel,
+  };
+  for (const [name, panel] of Object.entries(panels)) {
+    if (panel) panel.hidden = name !== state.memoryTab;
+  }
+  const showSearch = state.memoryTab !== 'doc';
+  if (refs.memorySearch) {
+    refs.memorySearch.hidden = !showSearch;
+    refs.memorySearch.placeholder =
+      state.memoryTab === 'anchors'
+        ? '搜锚…'
+        : state.memoryTab === 'notes'
+          ? '搜笔记…'
+          : '搜小结…';
+    refs.memorySearch.value = state.memorySearch;
+  }
+  if (state.memoryTab === 'doc' && refs.memoryDocInput) {
+    if (document.activeElement !== refs.memoryDocInput) {
+      refs.memoryDocInput.value = state.settings.memoryDoc || '';
+    }
+  }
+  updateMemoryTabCounts();
+  renderMemoryLists();
+}
+
+function renderMemoryLists() {
+  const query = state.memorySearch.trim();
+  renderMemoryAnchors(query);
+  renderMemoryNotes(query);
+  renderMemorySummaries(query);
+}
+
+function renderMemoryAnchors(query) {
+  if (!refs.memoryAnchorList) return;
+  refs.memoryAnchorList.replaceChildren();
+  const anchors = [...state.anchors]
+    .filter((anchor) => memoryMatchesQuery(query, anchor.text, anchor.conversationTitle, anchor.role))
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  if (!anchors.length) {
+    refs.memoryAnchorList.append(
+      makeMemoryEmpty(
+        query
+          ? '没有找到相关的锚。'
+          : '还没有锚。在聊天里点消息下面的「钉住」，就能把原话钉住。',
+      ),
+    );
+    return;
+  }
+  for (const anchor of anchors) {
+    const conversation = findConversationForMemory(anchor.conversationId);
+    const sourceTitle = conversation
+      ? conversation.title || '新对话'
+      : anchor.conversationTitle || '旧对话';
+    const date = formatDateOnly(anchor.messageCreatedAt || anchor.createdAt);
+    const source = `${memoryRoleLabel(anchor.role)} · ${date} · 对话「${clampText(sourceTitle, 26)}」${
+      anchor.conversationId && !conversation ? '（原对话已删除）' : ''
+    }`;
+    refs.memoryAnchorList.append(
+      makeMemoryCard({
+        tag: '原话',
+        meta: source,
+        text: anchor.text,
+        actions: [
+          {
+            label: '删除',
+            className: 'small-btn memory-delete',
+            onClick: () => deleteAnchorById(anchor.id),
+          },
+        ],
+      }),
+    );
+  }
+}
+
+function renderMemoryNotes(query) {
+  if (!refs.memoryNoteList) return;
+  refs.memoryNoteList.replaceChildren();
+  const pending = [...state.notes]
+    .filter(
+      (note) =>
+        note.status === 'pending' &&
+        memoryMatchesQuery(query, note.text, note.kind === 'promise' ? '承诺' : '事实'),
+    )
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  const approved = [...state.notes]
+    .filter(
+      (note) =>
+        note.status === 'approved' &&
+        memoryMatchesQuery(query, note.text, note.kind === 'promise' ? '承诺' : '事实'),
+    )
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+
+  if (!pending.length && !approved.length) {
+    refs.memoryNoteList.append(
+      makeMemoryEmpty(
+        query
+          ? '没有找到相关的笔记。'
+          : '还没有笔记。聊长以后，它会自动整理出候选的小事，等你点头。',
+      ),
+    );
+    return;
+  }
+
+  if (pending.length) {
+    appendMemorySectionTitle(refs.memoryNoteList, '待确认', pending.length);
+    for (const note of pending) {
+      refs.memoryNoteList.append(
+        makeMemoryCard({
+          tag: note.kind === 'promise' ? '承诺' : '事实',
+          meta: formatDateOnly(note.createdAt),
+          text: note.text,
+          actions: [
+            {
+              label: '保留',
+              onClick: () => approveMemoryNote(note.id),
+            },
+            {
+              label: '不要',
+              className: 'small-btn memory-delete',
+              onClick: () => discardMemoryNote(note.id),
+            },
+          ],
+        }),
+      );
+    }
+  }
+
+  if (approved.length) {
+    appendMemorySectionTitle(refs.memoryNoteList, '已记住', approved.length);
+    for (const note of approved) {
+      refs.memoryNoteList.append(
+        makeMemoryCard({
+          tag: note.kind === 'promise' ? '承诺' : '事实',
+          meta: formatDateOnly(note.updatedAt || note.createdAt),
+          text: note.text,
+          actions: [
+            {
+              label: '编辑',
+              onClick: () => editMemoryNote(note),
+            },
+            {
+              label: '删除',
+              className: 'small-btn memory-delete',
+              onClick: () => deleteApprovedNote(note.id),
+            },
+          ],
+        }),
+      );
+    }
+  }
+}
+
+function renderMemorySummaries(query) {
+  if (!refs.memorySummaryList) return;
+  refs.memorySummaryList.replaceChildren();
+  if (state.memoryJobActive) {
+    const hint = document.createElement('div');
+    hint.className = 'memory-hint';
+    hint.textContent = '正在自动整理旧对话…';
+    refs.memorySummaryList.append(hint);
+  }
+  const summaries = [...state.summaries]
+    .filter((summary) => memoryMatchesQuery(query, summary.content, summary.conversationTitle))
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  if (!summaries.length) {
+    const text = query
+      ? '没有找到相关的小结。'
+      : state.settings.autoMemory === false
+        ? '自动整理关着。打开设置里的「自动整理」，聊长了它会自动做小结。'
+        : '还没有小结。聊长以后，旧对话会自动整理成小节。';
+    refs.memorySummaryList.append(makeMemoryEmpty(text));
+    return;
+  }
+  for (const summary of summaries) {
+    const conversation = findConversationForMemory(summary.conversationId);
+    const title = conversation
+      ? conversation.title || '新对话'
+      : summary.conversationTitle || '旧对话';
+    const from = formatDateOnly(summary.fromDate || summary.createdAt);
+    const to = formatDateOnly(summary.toDate || summary.fromDate || summary.createdAt);
+    const dateRange = from && to && from !== to ? `${from} ~ ${to}` : from || to;
+    const meta = `${dateRange} · 对话「${clampText(title, 26)}」${
+      conversation ? '' : '（原对话已删除）'
+    }`;
+    const actions = [];
+    if (conversation) {
+      actions.push({ label: '看原话', onClick: () => viewSummarySource(summary) });
+    }
+    actions.push({ label: '编辑', onClick: () => editSummaryText(summary) });
+    actions.push({
+      label: '删除',
+      className: 'small-btn memory-delete',
+      onClick: () => deleteSummaryById(summary.id),
+    });
+    refs.memorySummaryList.append(
+      makeMemoryCard({
+        tag: '自动整理',
+        meta,
+        text: summary.content,
+        actions,
+      }),
+    );
+  }
+}
+
+async function approveMemoryNote(id) {
+  const note = state.notes.find((item) => item.id === id);
+  if (!note) return;
+  const updated = { ...note, status: 'approved', updatedAt: nowIso() };
+  try {
+    await putNote(updated);
+  } catch (error) {
+    console.error('Could not approve memory note', error);
+    showToast('没存上，稍后再试');
+    return;
+  }
+  state.notes = state.notes.map((item) => (item.id === id ? updated : item));
+  updateMemoryBadge();
+  renderMemoryLists();
+  showToast('记住了');
+}
+
+async function discardMemoryNote(id) {
+  try {
+    await removeNote(id);
+  } catch (error) {
+    console.error('Could not discard memory note', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.notes = state.notes.filter((item) => item.id !== id);
+  updateMemoryBadge();
+  renderMemoryLists();
+}
+
+async function editMemoryNote(note) {
+  const next = await askEditText({
+    title: '编辑笔记',
+    value: note.text,
+    help: '只改这条笔记，不会改聊天原文。',
+    maxLength: 1200,
+  });
+  if (next === null) return;
+  const updated = { ...note, text: next, updatedAt: nowIso() };
+  try {
+    await putNote(updated);
+  } catch (error) {
+    console.error('Could not edit memory note', error);
+    showToast('没存上，稍后再试');
+    return;
+  }
+  state.notes = state.notes.map((item) => (item.id === note.id ? updated : item));
+  renderMemoryLists();
+}
+
+async function deleteApprovedNote(id) {
+  const note = state.notes.find((item) => item.id === id);
+  if (!note) return;
+  const ok = await askConfirm({
+    title: '删掉这条笔记？',
+    message: '删掉以后，它不会再被放进记忆。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeNote(id);
+  } catch (error) {
+    console.error('Could not delete memory note', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.notes = state.notes.filter((item) => item.id !== id);
+  updateMemoryBadge();
+  renderMemoryLists();
+}
+
+async function deleteAnchorById(id) {
+  const anchor = state.anchors.find((item) => item.id === id);
+  if (!anchor) return;
+  const ok = await askConfirm({
+    title: '删掉这个锚？',
+    message: '这条原话不再单独放在记忆里；如果原聊天还在，聊天本身不会被删。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeAnchor(id);
+  } catch (error) {
+    console.error('Could not delete anchor', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.anchors = state.anchors.filter((item) => item.id !== id);
+  updateMemoryTabCounts();
+  renderMemoryLists();
+  rerenderChatKeepingPlace();
+}
+
+async function editSummaryText(summary) {
+  const next = await askEditText({
+    title: '编辑小结',
+    value: summary.content,
+    help: '只改这条小结，原聊天没有动。',
+    maxLength: 8000,
+  });
+  if (next === null) return;
+  const updated = { ...summary, content: next, updatedAt: nowIso() };
+  try {
+    await putSummary(updated);
+  } catch (error) {
+    console.error('Could not edit summary', error);
+    showToast('没存上，稍后再试');
+    return;
+  }
+  state.summaries = state.summaries.map((item) => (item.id === summary.id ? updated : item));
+  renderMemoryLists();
+}
+
+async function deleteSummaryById(id) {
+  const summary = state.summaries.find((item) => item.id === id);
+  if (!summary) return;
+  const ok = await askConfirm({
+    title: '删掉这条小结？',
+    message: '原聊天还在，但这段以后不会被自动整理成小结了。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeSummary(id);
+  } catch (error) {
+    console.error('Could not delete summary', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.summaries = state.summaries.filter((item) => item.id !== id);
+  updateMemoryTabCounts();
+  renderMemoryLists();
+}
+
+function viewSummarySource(summary) {
+  const conversation = findConversationForMemory(summary.conversationId);
+  refs.sourceKicker.textContent = conversation
+    ? `对话「${conversation.title || '新对话'}」`
+    : '旧对话';
+  refs.sourceTitle.textContent = '原话';
+  refs.sourceList.replaceChildren();
+  if (!conversation) {
+    refs.sourceList.append(makeMemoryEmpty('原来的聊天已经删掉了。'));
+  } else {
+    const messages = conversation.messages || [];
+    let start = summary.fromIndex;
+    let end = summary.toIndex;
+    const direct =
+      messages[start] &&
+      messages[end] &&
+      messages[start].id === summary.fromMessageId &&
+      messages[end].id === summary.toMessageId;
+    if (!direct) {
+      const startById = messages.findIndex((message) => message.id === summary.fromMessageId);
+      const endById = messages.findIndex((message) => message.id === summary.toMessageId);
+      if (startById !== -1 && endById !== -1 && endById >= startById) {
+        start = startById;
+        end = endById;
+      }
+    }
+    const slice = messages.slice(Math.max(0, start), Math.min(messages.length, end + 1));
+    if (!slice.length) {
+      refs.sourceList.append(makeMemoryEmpty('原话找不到了。'));
+    } else {
+      for (const message of slice) {
+        const item = document.createElement('div');
+        item.className = 'source-item';
+        const meta = document.createElement('div');
+        meta.className = 'source-meta';
+        meta.textContent = `${memoryRoleLabel(message.role)} · ${formatFullTime(message.createdAt)}`;
+        const text = document.createElement('div');
+        text.className = 'source-text';
+        text.textContent = message.content;
+        item.append(meta, text);
+        refs.sourceList.append(item);
+      }
+    }
+  }
+  if (refs.dialogSource.open) refs.dialogSource.close();
+  refs.dialogSource.showModal();
+}
+
+function handleMemoryDocInput() {
+  if (!refs.memoryDocInput) return;
+  state.settings.memoryDoc = refs.memoryDocInput.value.slice(0, MEMORY_DOC_MAX_CHARS);
+  if (refs.memoryDocStatus) {
+    refs.memoryDocStatus.hidden = false;
+    refs.memoryDocStatus.textContent = '正在保存…';
+    refs.memoryDocStatus.classList.remove('success', 'error');
+  }
+  window.clearTimeout(memoryDocSaveTimer);
+  memoryDocSaveTimer = window.setTimeout(() => {
+    memoryDocSaveTimer = null;
+    saveMemoryDoc();
+  }, 450);
+}
+
+function saveMemoryDoc() {
+  const ok = saveSettings(state.settings);
+  if (refs.memoryDocStatus) {
+    refs.memoryDocStatus.hidden = false;
+    refs.memoryDocStatus.textContent = ok ? '已自动保存' : '没存上，稍后再试';
+    refs.memoryDocStatus.classList.toggle('success', ok);
+    refs.memoryDocStatus.classList.toggle('error', !ok);
+  }
+}
+
+function flushMemoryDocSave() {
+  if (memoryDocSaveTimer) {
+    window.clearTimeout(memoryDocSaveTimer);
+    memoryDocSaveTimer = null;
+    saveMemoryDoc();
+  }
 }
 
 function openConversations() {
@@ -662,7 +1328,7 @@ async function performDelete(conversation) {
   if (state.streaming) return;
   const ok = await askConfirm({
     title: '删掉这段对话？',
-    message: `「${conversation.title || '新对话'}」里的消息会一起删掉，找不回来。`,
+    message: `「${conversation.title || '新对话'}」里的消息会一起删掉，找不回来。已经钉的锚、记下的笔记和小结会留在记忆里。`,
     okText: '删除',
     danger: true,
   });
@@ -754,6 +1420,41 @@ function acceptConfirmDialog() {
   finish(true);
 }
 
+function askEditText({ title, value, help = '', maxLength = 4000 } = {}) {
+  if (refs.dialogEditText.open) refs.dialogEditText.close();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      editTextResolver = null;
+      if (refs.dialogEditText.open) refs.dialogEditText.close();
+      resolve(result);
+    };
+    editTextResolver = finish;
+    refs.editTextTitle.textContent = title || '编辑';
+    refs.editTextInput.value = value || '';
+    refs.editTextInput.maxLength = maxLength;
+    refs.editTextHelp.textContent = help || '';
+    refs.editTextHelp.hidden = !help;
+    refs.dialogEditText.showModal();
+    requestAnimationFrame(() => refs.editTextInput.focus());
+  });
+}
+
+function saveEditTextDialog() {
+  if (!editTextResolver) return;
+  const value = refs.editTextInput.value.trim();
+  if (!value) {
+    showToast('不能是空的');
+    return;
+  }
+  const finish = editTextResolver;
+  editTextResolver = null;
+  if (refs.dialogEditText.open) refs.dialogEditText.close();
+  finish(value);
+}
+
 async function copyText(text) {
   const value = String(text ?? '');
   try {
@@ -776,6 +1477,53 @@ async function copyText(text) {
     console.error('Copy failed', error);
     showToast('复制失败了，长按文字试试');
   }
+}
+
+function rerenderChatKeepingPlace() {
+  const top = refs.chatScroll.scrollTop;
+  const atBottom =
+    state.stickToBottom ||
+    refs.chatScroll.scrollHeight - refs.chatScroll.clientHeight - refs.chatScroll.scrollTop < 32;
+  renderChat();
+  if (atBottom) {
+    requestAnimationFrame(() => scrollToBottom(true));
+  } else {
+    refs.chatScroll.scrollTop = top;
+  }
+}
+
+async function pinMessage(message) {
+  if (state.streaming) {
+    showToast('等它说完再钉');
+    return;
+  }
+  const conversation = state.current;
+  if (!conversation) return;
+  if (state.anchors.some((anchor) => anchor.messageId === message.id)) {
+    showToast('这条已经钉成锚了');
+    return;
+  }
+  const anchor = {
+    id: newId(),
+    text: message.content,
+    role: message.role,
+    conversationId: conversation.id,
+    conversationTitle: conversation.title || '新对话',
+    messageId: message.id,
+    messageCreatedAt: message.createdAt || nowIso(),
+    createdAt: nowIso(),
+  };
+  try {
+    await putAnchor(anchor);
+  } catch (error) {
+    console.error('Could not pin message', error);
+    showToast('没钉上，稍后再试');
+    return;
+  }
+  state.anchors.unshift(anchor);
+  showToast('已钉成锚');
+  rerenderChatKeepingPlace();
+  if (refs.dialogMemory.open) renderMemoryLists();
 }
 
 function stopGeneration() {
@@ -882,7 +1630,22 @@ async function generateReply(conversation) {
 
   state.error = null;
   const modelUsed = state.settings.model;
-  const promptMessages = buildPromptMessages(conversation, state.settings);
+  const unsummarizedMessages = getUnsummarizedMessages(conversation);
+  const recentMessages = selectRecentMessages(unsummarizedMessages);
+  const excludedMessageIds = new Set(recentMessages.map((message) => message.id));
+  const memoryText = buildMemoryContext({
+    currentConversation: conversation,
+    settings: state.settings,
+    conversations: state.conversations,
+    anchors: state.anchors,
+    notes: state.notes,
+    summaries: state.summaries,
+    excludedMessageIds,
+  });
+  const promptMessages = buildPromptMessages(conversation, state.settings, {
+    memoryText,
+    messages: recentMessages,
+  });
   const controller = new AbortController();
   state.streaming = {
     conversationId: conversation.id,
@@ -933,6 +1696,7 @@ async function generateReply(conversation) {
     renderChat();
     if (stick) requestAnimationFrame(() => scrollToBottom(true));
     updateComposer();
+    window.setTimeout(() => maybeAutoSummarize(conversation.id), 0);
   } catch (error) {
     const partial = state.streaming ? state.streaming.content : '';
     const aborted = (error && error.name === 'AbortError') || controller.signal.aborted;
@@ -985,13 +1749,123 @@ async function generateReply(conversation) {
   }
 }
 
+function maybeAutoSummarize(conversationId) {
+  if (!state.settings.autoMemory) return;
+  if (state.memoryJobActive) return;
+  if (state.offline) return;
+  const apiKey = state.settings.apiKey.trim();
+  if (!apiKey) return;
+  const conversation = state.conversations.find((item) => item.id === conversationId);
+  if (!conversation) return;
+  const chunk = pickSummaryChunk(conversation);
+  if (!chunk) return;
+  const startIndex = chunk.startIndex;
+  const endIndex = chunk.endIndex;
+  const messages = chunk.messages;
+  const fromMessageId = messages[0] && messages[0].id ? messages[0].id : '';
+  const toMessageId = messages[messages.length - 1] && messages[messages.length - 1].id
+    ? messages[messages.length - 1].id
+    : '';
+  const title = conversation.title || '新对话';
+  const generation = state.memoryGeneration;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 120000);
+  let shouldContinue = false;
+
+  state.memoryJobActive = true;
+  state.memoryJobConversationId = conversationId;
+  if (refs.dialogMemory.open && state.memoryTab === 'summaries') renderMemoryLists();
+
+  createMemoryDigest({ apiKey, title, messages, signal: controller.signal })
+    .then(async (result) => {
+      if (generation !== state.memoryGeneration) return;
+      const latestConversation = state.conversations.find((item) => item.id === conversationId);
+      if (!latestConversation) return;
+      if (getSummaryThrough(latestConversation) !== startIndex) return;
+      const first = latestConversation.messages[startIndex];
+      const last = latestConversation.messages[endIndex];
+      if (!first || !last || first.id !== fromMessageId || last.id !== toMessageId) return;
+
+      const summary = {
+        id: newId(),
+        conversationId,
+        conversationTitle: latestConversation.title || title,
+        fromIndex: startIndex,
+        toIndex: endIndex,
+        fromMessageId,
+        toMessageId,
+        fromDate: first.createdAt || '',
+        toDate: last.createdAt || '',
+        content: result.summary,
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      };
+      const existingTexts = [
+        ...state.notes.map((note) => note.text),
+        ...state.anchors.map((anchor) => anchor.text),
+        state.settings.memoryDoc || '',
+      ];
+      const newNotes = [];
+      for (const fact of result.facts || []) {
+        if (!fact || !fact.text) continue;
+        if (isDuplicateMemoryText(fact.text, existingTexts)) continue;
+        const note = {
+          id: newId(),
+          text: fact.text,
+          kind: fact.kind === 'promise' ? 'promise' : 'fact',
+          status: 'pending',
+          sourceSummaryId: summary.id,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        };
+        newNotes.push(note);
+        existingTexts.push(note.text);
+      }
+
+      const previousThrough = latestConversation.summaryThrough;
+      latestConversation.summaryThrough = endIndex + 1;
+      try {
+        await commitMemoryDigest({ conversation: latestConversation, summary, notes: newNotes });
+      } catch (error) {
+        latestConversation.summaryThrough = previousThrough;
+        throw error;
+      }
+      state.summaries.push(summary);
+      state.notes.push(...newNotes);
+      updateMemoryBadge();
+      if (refs.dialogMemory.open) renderMemoryLists();
+      if (newNotes.length && !refs.dialogMemory.open) {
+        showToast(`整理好了，有 ${newNotes.length} 条新笔记等你看看`);
+      }
+      shouldContinue = true;
+    })
+    .catch((error) => {
+      if (error && error.name !== 'AbortError') {
+        console.warn('Automatic memory digest failed', error);
+      }
+    })
+    .finally(() => {
+      window.clearTimeout(timeout);
+      state.memoryJobActive = false;
+      state.memoryJobConversationId = null;
+      if (refs.dialogMemory.open && state.memoryTab === 'summaries') renderMemoryLists();
+      if (shouldContinue && generation === state.memoryGeneration) {
+        window.setTimeout(() => maybeAutoSummarize(conversationId), 0);
+      }
+    });
+}
+
 function handleExport() {
   if (state.streaming) {
     setDataStatus('等它说完再导出。', 'error');
     return;
   }
   try {
-    const backup = createBackup(state.conversations, state.settings);
+    const backup = createBackup(state.conversations, state.settings, {
+      anchors: state.anchors,
+      notes: state.notes,
+      summaries: state.summaries,
+    });
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1004,7 +1878,10 @@ function handleExport() {
     state.lastExportAt = nowIso();
     setLastExportAt(state.lastExportAt);
     updateExportNote();
-    setDataStatus(`导出好了：${state.conversations.length} 段对话。`, 'success');
+    setDataStatus(
+      `导出好了：${state.conversations.length} 段对话，${state.anchors.length} 个锚，${state.notes.length} 条笔记，${state.summaries.length} 条小结。`,
+      'success',
+    );
   } catch (error) {
     console.error('Export failed', error);
     setDataStatus('导出失败了，稍后再试。', 'error');
@@ -1049,18 +1926,32 @@ async function handleImportFile(event) {
   }
   const ok = await askConfirm({
     title: '导入备份',
-    message: `会用文件里的 ${parsed.conversations.length} 段对话，替换手机里现在的 ${state.conversations.length} 段对话。\nAPI key 会保留现在的，不会被文件覆盖。\n\n要继续吗？`,
+    message: `会用文件里的 ${parsed.conversations.length} 段对话，替换手机里现在的 ${state.conversations.length} 段对话。\n${
+      parsed.hasMemoryData
+        ? `备份里的 ${parsed.memory.anchors.length} 个锚、${parsed.memory.notes.length} 条笔记、${parsed.memory.summaries.length} 条小结也会一起恢复。`
+        : '这是旧版备份，不带记忆；你现在的底稿、锚、笔记和小结会保留。'
+    }\nAPI key 会保留现在的，不会被文件覆盖。\n\n要继续吗？`,
     okText: '导入',
   });
   if (!ok) return;
   try {
-    await replaceAllConversations(parsed.conversations);
+    await replaceAllData({
+      conversations: parsed.conversations,
+      replaceMemory: parsed.hasMemoryData,
+      memory: parsed.memory,
+    });
   } catch (error) {
     console.error('Import failed', error);
     setDataStatus('导入没成功，手机里原来的对话没有动。', 'error');
     return;
   }
   state.conversations = parsed.conversations;
+  if (parsed.hasMemoryData) {
+    state.anchors = parsed.memory.anchors;
+    state.notes = parsed.memory.notes;
+    state.summaries = parsed.memory.summaries;
+  }
+  state.memoryGeneration += 1;
   sortConversations();
   state.settings = {
     ...state.settings,
@@ -1081,6 +1972,8 @@ async function handleImportFile(event) {
   updateHeader();
   renderChat();
   updateComposer();
+  updateMemoryBadge();
+  if (refs.dialogMemory.open) renderMemoryLists();
   requestAnimationFrame(() => scrollToBottom(true));
   setDataStatus(`导入好了：${parsed.conversations.length} 段对话。`, 'success');
 }
@@ -1146,7 +2039,9 @@ function registerServiceWorker() {
 function bindEvents() {
   refs.btnMenu.addEventListener('click', openConversations);
   refs.btnNewChat.addEventListener('click', () => startNewChat());
+  refs.btnMemory.addEventListener('click', () => openMemory());
   refs.btnSettings.addEventListener('click', () => openSettings());
+  refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
   refs.btnStop.addEventListener('click', stopGeneration);
 
@@ -1195,6 +2090,20 @@ function bindEvents() {
   refs.inputModel.addEventListener('change', saveSettingsFromInputs);
   refs.inputName.addEventListener('input', saveSettingsFromInputs);
   refs.inputPersona.addEventListener('input', saveSettingsFromInputs);
+  refs.inputAutoMemory.addEventListener('change', saveSettingsFromInputs);
+
+  for (const tabButton of refs.dialogMemory.querySelectorAll('[data-memory-tab]')) {
+    tabButton.addEventListener('click', () => {
+      state.memoryTab = tabButton.getAttribute('data-memory-tab') || 'doc';
+      renderMemoryPage();
+    });
+  }
+  refs.memorySearch.addEventListener('input', () => {
+    state.memorySearch = refs.memorySearch.value;
+    renderMemoryLists();
+  });
+  refs.memoryDocInput.addEventListener('input', handleMemoryDocInput);
+  refs.btnEditTextSave.addEventListener('click', saveEditTextDialog);
 
   refs.btnInstall.addEventListener('click', handleInstall);
   refs.btnRenameSave.addEventListener('click', saveRenameDialog);
@@ -1210,6 +2119,14 @@ function bindEvents() {
     // Nothing to flush here; kept for symmetry and future use.
   });
   refs.dialogSettings.addEventListener('close', handleSettingsClosed);
+  refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
+  refs.dialogEditText.addEventListener('close', () => {
+    if (editTextResolver) {
+      const finish = editTextResolver;
+      editTextResolver = null;
+      finish(null);
+    }
+  });
   refs.dialogRename.addEventListener('close', () => {
     if (renameResolver) {
       const finish = renameResolver;
@@ -1228,9 +2145,12 @@ function bindEvents() {
   for (const dialog of [
     refs.dialogConversations,
     refs.dialogSettings,
+    refs.dialogMemory,
     refs.dialogActions,
     refs.dialogRename,
     refs.dialogConfirm,
+    refs.dialogEditText,
+    refs.dialogSource,
   ]) {
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) dialog.close();
@@ -1261,6 +2181,7 @@ function bindEvents() {
 function setStaticIcons() {
   applyIcon(refs.btnMenu, 'menu');
   applyIcon(refs.btnNewChat, 'plus');
+  applyIcon(refs.btnMemoryIcon, 'bookmark');
   applyIcon(refs.btnSettings, 'settings');
   applyIcon(refs.btnSend, 'send');
   applyIcon(refs.btnStop, 'stop');
@@ -1272,6 +2193,7 @@ async function init() {
   populateModelSelect();
   bindEvents();
   refs.input.maxLength = 12000;
+  refs.memoryDocInput.maxLength = MEMORY_DOC_MAX_CHARS;
   refs.settingsFoot.textContent = `${APP_NAME} v${APP_VERSION} · 记录只在这台设备 · 由 DeepSeek 提供模型`;
   updateOnlineState();
   registerServiceWorker();
@@ -1285,11 +2207,26 @@ async function init() {
     state.conversations = [];
     loadFailed = true;
   }
+  let memoryLoadFailed = false;
+  try {
+    const [anchors, notes, summaries] = await Promise.all([
+      getAllAnchors(),
+      getAllNotes(),
+      getAllSummaries(),
+    ]);
+    state.anchors = anchors;
+    state.notes = notes;
+    state.summaries = summaries;
+  } catch (error) {
+    console.error('Could not read memory', error);
+    memoryLoadFailed = true;
+  }
   sortConversations();
   chooseInitialConversation();
   updateHeader();
   renderChat();
   updateComposer();
+  updateMemoryBadge();
   updateOfflineUI();
   renderInstallSection();
   if (state.current && state.current.messages.length) {
@@ -1299,6 +2236,7 @@ async function init() {
     });
   }
   if (loadFailed) showToast('读不出旧记录，试试刷新或换 Chrome 打开');
+  if (memoryLoadFailed) showToast('记忆读不出来，刷新再试试');
 }
 
 init().catch((error) => {

@@ -1,4 +1,4 @@
-import { DEFAULT_AI_NAME } from './config.js';
+import { AI_DISPLAY_FALLBACK } from './config.js';
 
 export function newId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -17,7 +17,17 @@ export function isValidIsoDate(value) {
 
 export function displayName(name) {
   const value = typeof name === 'string' ? name.trim() : '';
-  return value || DEFAULT_AI_NAME;
+  return value || AI_DISPLAY_FALLBACK;
+}
+
+export function customName(name) {
+  return typeof name === 'string' ? name.trim() : '';
+}
+
+export function formatDateOnly(value) {
+  if (!isValidIsoDate(value)) return '';
+  const date = new Date(value);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
 export function collapseWhitespace(value) {
