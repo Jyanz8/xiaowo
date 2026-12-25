@@ -1,5 +1,5 @@
 export const APP_NAME = '小窝';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.2.1';
 
 export const DEFAULT_MODEL = 'deepseek-flash';
 export const AI_DISPLAY_FALLBACK = 'DeepSeek';
@@ -8,6 +8,16 @@ export const MODELS = [
   { id: 'deepseek-flash', label: 'DeepSeek Flash · 便宜，适合日常聊天' },
   { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro · 更聪明，也更贵' },
 ];
+
+// DeepSeek defaults to thinking on and effort "high". "default" leaves the
+// choice to the provider; "default" is not the same as "off".
+export const THINKING_LEVELS = [
+  { id: 'default', label: '默认（交给模型）' },
+  { id: 'off', label: '无（关闭思考）' },
+  { id: 'low', label: '低' },
+  { id: 'high', label: '高（最深）' },
+];
+export const DEFAULT_THINKING_LEVEL = 'default';
 
 export const MAX_AI_NAME_CHARS = 40;
 export const MAX_PERSONA_CHARS = 4000;
@@ -30,7 +40,6 @@ export const MEMORY_SUMMARIES_CHAR_BUDGET = 4000;
 export const MEMORY_RETRIEVAL_CHAR_BUDGET = 3000;
 export const MEMORY_RETRIEVAL_MAX_ITEMS = 5;
 export const MEMORY_DIGEST_MAX_FACTS = 4;
-export const MEMORY_DIGEST_MAX_TOKENS = 1000;
 export const MAX_INPUT_CHARS = 12000;
 
 export const SETTINGS_KEY = 'xiaowo:settings:v1';

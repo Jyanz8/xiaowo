@@ -10,6 +10,8 @@ import {
   MODELS,
   SETTINGS_KEY,
   SETTINGS_VERSION,
+  THINKING_LEVELS,
+  DEFAULT_THINKING_LEVEL,
 } from './config.js';
 import { isValidIsoDate, newId, nowIso } from './util.js';
 
@@ -224,6 +226,10 @@ function isKnownModel(value) {
   return MODELS.some((model) => model.id === value);
 }
 
+function isKnownThinkingLevel(value) {
+  return THINKING_LEVELS.some((level) => level.id === value);
+}
+
 export function normalizeModel(value) {
   return isKnownModel(value) ? value : DEFAULT_MODEL;
 }
@@ -242,6 +248,9 @@ function normalizeSettings(input = {}) {
     persona: typeof source.persona === 'string' ? source.persona.slice(0, MAX_PERSONA_CHARS) : '',
     memoryDoc: typeof source.memoryDoc === 'string' ? source.memoryDoc.slice(0, MEMORY_DOC_MAX_CHARS) : '',
     autoMemory: source.autoMemory !== false,
+    thinkingLevel: isKnownThinkingLevel(source.thinkingLevel)
+      ? source.thinkingLevel
+      : DEFAULT_THINKING_LEVEL,
   };
 }
 
@@ -346,6 +355,9 @@ function normalizeMessage(raw) {
   if (role === 'assistant') {
     if (raw.stopped === true) message.stopped = true;
     if (raw.interrupted === true) message.interrupted = true;
+    if (typeof raw.reasoning === 'string' && raw.reasoning.trim()) {
+      message.reasoning = raw.reasoning;
+    }
     if (raw.usage && typeof raw.usage === 'object' && !Array.isArray(raw.usage)) {
       message.usage = raw.usage;
     }
@@ -468,6 +480,7 @@ export function createBackup(conversations, settings, memory = {}) {
       persona: normalized.persona,
       memoryDoc: normalized.memoryDoc,
       autoMemory: normalized.autoMemory,
+      thinkingLevel: normalized.thinkingLevel,
     },
   };
 }
@@ -535,6 +548,9 @@ export function parseBackup(text) {
       settings.memoryDoc = data.settings.memoryDoc.slice(0, MEMORY_DOC_MAX_CHARS);
     }
     if (typeof data.settings.autoMemory === 'boolean') settings.autoMemory = data.settings.autoMemory;
+    if (isKnownThinkingLevel(data.settings.thinkingLevel)) {
+      settings.thinkingLevel = data.settings.thinkingLevel;
+    }
   }
 
   return { conversations, settings, memory, hasMemoryData };

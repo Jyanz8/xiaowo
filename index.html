@@ -139,6 +139,13 @@
               <label class="field-label" for="input-model">模型</label>
               <select class="text-input" id="input-model"></select>
             </div>
+            <div class="field">
+              <label class="field-label" for="input-thinking">思考程度</label>
+              <select class="text-input" id="input-thinking"></select>
+              <p class="field-help">
+                默认交给模型（DeepSeek 现在是开启思考、强度 high）；「高」是最深一档。思考过程会在回复上面折叠显示。
+              </p>
+            </div>
           </section>
 
           <section class="settings-section">
@@ -175,7 +182,7 @@
               <div>
                 <div class="setting-name">自动整理</div>
                 <div class="setting-desc">
-                  聊长了自动把旧对话做成小结，并提炼候选笔记；原文不删。会多用一点 DeepSeek 额度。
+                  聊长了自动把旧对话做成小结，并提炼候选记忆；原文不删。会多用一点 DeepSeek 额度。
                 </div>
               </div>
               <label class="switch" aria-label="自动整理">
@@ -185,8 +192,8 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-name">我们的底稿、锚和笔记</div>
-                <div class="setting-desc">底稿由你写；锚是你钉住的原话；笔记要你点「保留」。</div>
+                <div class="setting-name">我们的底稿、锚和待确认记忆</div>
+                <div class="setting-desc">底稿由你写；锚是你钉住的原话；自动提炼的记忆要你点「保留」。</div>
               </div>
               <button class="small-btn" id="btn-open-memory" type="button">打开</button>
             </div>
@@ -268,7 +275,7 @@
               aria-selected="false"
               data-memory-tab="notes"
             >
-              笔记 <span id="memory-note-count"></span>
+              待确认记忆 <span id="memory-note-count"></span>
               <span class="tab-dot" id="memory-pending-dot" hidden></span>
             </button>
             <button

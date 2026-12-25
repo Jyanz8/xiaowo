@@ -1,9 +1,9 @@
 import {
   API_CHAT_URL,
   API_MODELS_URL,
+  DEFAULT_THINKING_LEVEL,
   HISTORY_CHAR_BUDGET,
   MEMORY_DIGEST_MAX_FACTS,
-  MEMORY_DIGEST_MAX_TOKENS,
   MEMORY_MODEL,
 } from './config.js';
 
@@ -15,6 +15,14 @@ export class ApiError extends Error {
     this.kind = kind;
     this.detail = detail;
   }
+}
+
+export function thinkingRequestFields(level) {
+  if (level === 'off') return { thinking: { type: 'disabled' } };
+  if (level === 'low') return { thinking: { type: 'enabled' }, reasoning_effort: 'low' };
+  // The top UI tier means the deepest DeepSeek effort.
+  if (level === 'high') return { thinking: { type: 'enabled' }, reasoning_effort: 'max' };
+  return {};
 }
 
 function truncateDetail(value, max = 1200) {
@@ -195,7 +203,13 @@ function parseJsonObject(text) {
   return null;
 }
 
-export async function createMemoryDigest({ apiKey, title, messages, signal }) {
+export async function createMemoryDigest({
+  apiKey,
+  title,
+  messages,
+  signal,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+}) {
   if (!apiKey) throw new ApiError('还没有填 API key。', { kind: 'auth' });
   const transcript = (Array.isArray(messages) ? messages : [])
     .map((message) => `${message.role === 'user' ? '对方' : '你'}：${message.content || ''}`)
@@ -211,8 +225,7 @@ export async function createMemoryDigest({ apiKey, title, messages, signal }) {
     ],
     stream: false,
     response_format: { type: 'json_object' },
-    thinking: { type: 'disabled' },
-    max_tokens: MEMORY_DIGEST_MAX_TOKENS,
+    ...thinkingRequestFields(thinkingLevel),
   };
 
   let response;
@@ -267,7 +280,15 @@ export async function createMemoryDigest({ apiKey, title, messages, signal }) {
   };
 }
 
-export async function streamChat({ apiKey, model, messages, signal, onDelta }) {
+export async function streamChat({
+  apiKey,
+  model,
+  messages,
+  signal,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+  onDelta,
+  onReasoning,
+}) {
   if (!apiKey) {
     throw new ApiError('还没有填 API key。', { kind: 'auth' });
   }
@@ -285,7 +306,7 @@ export async function streamChat({ apiKey, model, messages, signal, onDelta }) {
         messages,
         stream: true,
         stream_options: { include_usage: true },
-        thinking: { type: 'disabled' },
+        ...thinkingRequestFields(thinkingLevel),
       }),
       signal,
     });
@@ -320,6 +341,7 @@ export async function streamChat({ apiKey, model, messages, signal, onDelta }) {
   const decoder = new TextDecoder();
   let buffer = '';
   let content = '';
+  let reasoning = '';
   let usage = null;
   let finishReason = null;
   let doneReceived = false;
@@ -356,6 +378,14 @@ export async function streamChat({ apiKey, model, messages, signal, onDelta }) {
     if (payload && payload.usage) usage = payload.usage;
     const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
     if (!choice) return;
+    if (
+      choice.delta &&
+      typeof choice.delta.reasoning_content === 'string' &&
+      choice.delta.reasoning_content
+    ) {
+      reasoning += choice.delta.reasoning_content;
+      if (typeof onReasoning === 'function') onReasoning(choice.delta.reasoning_content);
+    }
     if (choice.delta && typeof choice.delta.content === 'string' && choice.delta.content) {
       content += choice.delta.content;
       if (typeof onDelta === 'function') onDelta(choice.delta.content);
@@ -417,7 +447,7 @@ export async function streamChat({ apiKey, model, messages, signal, onDelta }) {
     throw new ApiError('这次它没有回复内容，再试一次看看。', { kind: 'empty' });
   }
 
-  return { content, usage, finishReason };
+  return { content, reasoning, usage, finishReason };
 }
 
 export async function testConnection(apiKey) {

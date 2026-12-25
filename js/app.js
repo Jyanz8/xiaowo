@@ -4,6 +4,7 @@ import {
   MAX_IMPORT_BYTES,
   MEMORY_DOC_MAX_CHARS,
   MODELS,
+  THINKING_LEVELS,
 } from './config.js';
 import {
   commitMemoryDigest,
@@ -91,6 +92,7 @@ const refs = {
   inputKey: $('#input-key'),
   btnToggleKey: $('#btn-toggle-key'),
   inputModel: $('#input-model'),
+  inputThinking: $('#input-thinking'),
   inputName: $('#input-name'),
   inputPersona: $('#input-persona'),
   inputAutoMemory: $('#input-auto-memory'),
@@ -305,6 +307,19 @@ function messageNotes(message) {
   return notes;
 }
 
+function buildReasoningDetails(reasoning) {
+  if (typeof reasoning !== 'string' || !reasoning.trim()) return null;
+  const details = document.createElement('details');
+  details.className = 'thinking';
+  const summary = document.createElement('summary');
+  summary.textContent = '思考过程';
+  const content = document.createElement('div');
+  content.className = 'thinking-content';
+  content.textContent = reasoning;
+  details.append(summary, content);
+  return details;
+}
+
 function buildMessageElement(message, { isLast = false, anchored = false } = {}) {
   const row = document.createElement('div');
   row.className = `msg ${message.role === 'assistant' ? 'assistant' : 'user'}`;
@@ -314,9 +329,11 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
     const avatar = createAssistantAvatar();
     const body = document.createElement('div');
     body.className = 'msg-body';
+    const reasoningDetails = buildReasoningDetails(message.reasoning);
     const bubble = document.createElement('div');
     bubble.className = 'bubble markdown';
     bubble.innerHTML = renderMarkdown(message.content);
+    if (reasoningDetails) body.append(reasoningDetails);
     body.append(bubble);
 
     const notes = messageNotes(message);
@@ -413,6 +430,14 @@ function appendStreamingMessage() {
   const avatar = createAssistantAvatar();
   const body = document.createElement('div');
   body.className = 'msg-body';
+  const thinkingDetails = document.createElement('details');
+  thinkingDetails.className = 'thinking';
+  thinkingDetails.hidden = true;
+  const thinkingSummary = document.createElement('summary');
+  thinkingSummary.textContent = '思考中…';
+  const thinkingContent = document.createElement('div');
+  thinkingContent.className = 'thinking-content';
+  thinkingDetails.append(thinkingSummary, thinkingContent);
   const bubble = document.createElement('div');
   bubble.className = 'bubble streaming';
 
@@ -423,10 +448,10 @@ function appendStreamingMessage() {
   typing.innerHTML = '<i></i><i></i><i></i>';
   bubble.append(typing);
 
-  body.append(bubble);
+  body.append(thinkingDetails, bubble);
   row.append(avatar, body);
   refs.messages.append(row);
-  return { row, bubble };
+  return { row, bubble, thinkingDetails, thinkingSummary, thinkingContent };
 }
 
 function plainPreview(text) {
@@ -567,6 +592,7 @@ function selectConversation(id, { closeDialog = false } = {}) {
 function saveSettingsFromInputs() {
   state.settings.apiKey = refs.inputKey.value.trim();
   state.settings.model = refs.inputModel.value;
+  state.settings.thinkingLevel = refs.inputThinking.value;
   state.settings.aiName = refs.inputName.value;
   state.settings.persona = refs.inputPersona.value;
   if (refs.inputAutoMemory) state.settings.autoMemory = refs.inputAutoMemory.checked;
@@ -580,6 +606,16 @@ function populateModelSelect() {
     option.value = model.id;
     option.textContent = model.label;
     refs.inputModel.append(option);
+  }
+}
+
+function populateThinkingSelect() {
+  refs.inputThinking.replaceChildren();
+  for (const level of THINKING_LEVELS) {
+    const option = document.createElement('option');
+    option.value = level.id;
+    option.textContent = level.label;
+    refs.inputThinking.append(option);
   }
 }
 
@@ -626,6 +662,7 @@ function fillSettingsFields() {
   applyIcon(refs.btnToggleKey, 'eye');
   refs.btnToggleKey.setAttribute('aria-label', '显示 API key');
   refs.inputModel.value = state.settings.model;
+  refs.inputThinking.value = state.settings.thinkingLevel || 'default';
   refs.inputName.value = state.settings.aiName || '';
   refs.inputPersona.value = state.settings.persona || '';
   if (refs.inputAutoMemory) refs.inputAutoMemory.checked = state.settings.autoMemory !== false;
@@ -661,12 +698,11 @@ function getPendingNoteCount() {
 }
 
 function updateMemoryTabCounts() {
-  const approvedCount = state.notes.filter((note) => note.status === 'approved').length;
   if (refs.memoryAnchorCount) {
     refs.memoryAnchorCount.textContent = state.anchors.length ? String(state.anchors.length) : '';
   }
   if (refs.memoryNoteCount) {
-    refs.memoryNoteCount.textContent = approvedCount ? String(approvedCount) : '';
+    refs.memoryNoteCount.textContent = state.notes.length ? String(state.notes.length) : '';
   }
   if (refs.memorySummaryCount) {
     refs.memorySummaryCount.textContent = state.summaries.length ? String(state.summaries.length) : '';
@@ -807,7 +843,7 @@ function renderMemoryPage() {
       state.memoryTab === 'anchors'
         ? '搜锚…'
         : state.memoryTab === 'notes'
-          ? '搜笔记…'
+          ? '搜记忆…'
           : '搜小结…';
     refs.memorySearch.value = state.memorySearch;
   }
@@ -891,8 +927,8 @@ function renderMemoryNotes(query) {
     refs.memoryNoteList.append(
       makeMemoryEmpty(
         query
-          ? '没有找到相关的笔记。'
-          : '还没有笔记。聊长以后，它会自动整理出候选的小事，等你点头。',
+          ? '没有找到相关的记忆。'
+          : '还没有自动提炼的记忆。聊长以后，它会整理出候选的小事，等你点头。',
       ),
     );
     return;
@@ -1032,9 +1068,9 @@ async function discardMemoryNote(id) {
 
 async function editMemoryNote(note) {
   const next = await askEditText({
-    title: '编辑笔记',
+    title: '编辑记忆',
     value: note.text,
-    help: '只改这条笔记，不会改聊天原文。',
+    help: '只改这条记忆，不会改聊天原文。',
     maxLength: 1200,
   });
   if (next === null) return;
@@ -1054,7 +1090,7 @@ async function deleteApprovedNote(id) {
   const note = state.notes.find((item) => item.id === id);
   if (!note) return;
   const ok = await askConfirm({
-    title: '删掉这条笔记？',
+    title: '删掉这条记忆？',
     message: '删掉以后，它不会再被放进记忆。',
     okText: '删除',
     danger: true,
@@ -1328,7 +1364,7 @@ async function performDelete(conversation) {
   if (state.streaming) return;
   const ok = await askConfirm({
     title: '删掉这段对话？',
-    message: `「${conversation.title || '新对话'}」里的消息会一起删掉，找不回来。已经钉的锚、记下的笔记和小结会留在记忆里。`,
+    message: `「${conversation.title || '新对话'}」里的消息会一起删掉，找不回来。已经钉的锚、记下的记忆和小结会留在记忆里。`,
     okText: '删除',
     danger: true,
   });
@@ -1651,14 +1687,21 @@ async function generateReply(conversation) {
     conversationId: conversation.id,
     controller,
     content: '',
+    reasoning: '',
     row: null,
     bubble: null,
+    thinkingDetails: null,
+    thinkingSummary: null,
+    thinkingContent: null,
   };
   state.stickToBottom = true;
   renderChat();
   const streamingUI = appendStreamingMessage();
   state.streaming.row = streamingUI.row;
   state.streaming.bubble = streamingUI.bubble;
+  state.streaming.thinkingDetails = streamingUI.thinkingDetails;
+  state.streaming.thinkingSummary = streamingUI.thinkingSummary;
+  state.streaming.thinkingContent = streamingUI.thinkingContent;
   updateComposer();
   requestAnimationFrame(() => scrollToBottom(true));
 
@@ -1668,11 +1711,26 @@ async function generateReply(conversation) {
       model: modelUsed,
       messages: promptMessages,
       signal: controller.signal,
+      thinkingLevel: state.settings.thinkingLevel,
       onDelta: (delta) => {
         if (!state.streaming) return;
         state.streaming.content += delta;
         if (state.streaming.bubble) {
           state.streaming.bubble.textContent = state.streaming.content;
+        }
+        if (state.stickToBottom) scrollToBottom(false);
+      },
+      onReasoning: (delta) => {
+        if (!state.streaming) return;
+        state.streaming.reasoning += delta;
+        if (state.streaming.thinkingDetails) {
+          state.streaming.thinkingDetails.hidden = false;
+          if (state.streaming.thinkingSummary) {
+            state.streaming.thinkingSummary.textContent = '思考中…';
+          }
+          if (state.streaming.thinkingContent) {
+            state.streaming.thinkingContent.textContent = state.streaming.reasoning;
+          }
         }
         if (state.stickToBottom) scrollToBottom(false);
       },
@@ -1684,6 +1742,9 @@ async function generateReply(conversation) {
       createdAt: nowIso(),
       model: modelUsed,
     };
+    if (typeof result.reasoning === 'string' && result.reasoning.trim()) {
+      assistant.reasoning = result.reasoning;
+    }
     if (result.usage) assistant.usage = result.usage;
     if (result.finishReason) assistant.finishReason = result.finishReason;
     conversation.messages.push(assistant);
@@ -1699,6 +1760,7 @@ async function generateReply(conversation) {
     window.setTimeout(() => maybeAutoSummarize(conversation.id), 0);
   } catch (error) {
     const partial = state.streaming ? state.streaming.content : '';
+    const partialReasoning = state.streaming ? state.streaming.reasoning : '';
     const aborted = (error && error.name === 'AbortError') || controller.signal.aborted;
     state.streaming = null;
     if (aborted) {
@@ -1710,6 +1772,7 @@ async function generateReply(conversation) {
           createdAt: nowIso(),
           model: modelUsed,
           stopped: true,
+          ...(partialReasoning.trim() ? { reasoning: partialReasoning } : {}),
         });
         conversation.updatedAt = nowIso();
         sortConversations();
@@ -1734,6 +1797,7 @@ async function generateReply(conversation) {
           createdAt: nowIso(),
           model: modelUsed,
           interrupted: true,
+          ...(partialReasoning.trim() ? { reasoning: partialReasoning } : {}),
         });
         conversation.updatedAt = nowIso();
         sortConversations();
@@ -1776,7 +1840,13 @@ function maybeAutoSummarize(conversationId) {
   state.memoryJobConversationId = conversationId;
   if (refs.dialogMemory.open && state.memoryTab === 'summaries') renderMemoryLists();
 
-  createMemoryDigest({ apiKey, title, messages, signal: controller.signal })
+  createMemoryDigest({
+    apiKey,
+    title,
+    messages,
+    signal: controller.signal,
+    thinkingLevel: state.settings.thinkingLevel,
+  })
     .then(async (result) => {
       if (generation !== state.memoryGeneration) return;
       const latestConversation = state.conversations.find((item) => item.id === conversationId);
@@ -1835,7 +1905,7 @@ function maybeAutoSummarize(conversationId) {
       updateMemoryBadge();
       if (refs.dialogMemory.open) renderMemoryLists();
       if (newNotes.length && !refs.dialogMemory.open) {
-        showToast(`整理好了，有 ${newNotes.length} 条新笔记等你看看`);
+        showToast(`整理好了，有 ${newNotes.length} 条新记忆等你看看`);
       }
       shouldContinue = true;
     })
@@ -1879,7 +1949,7 @@ function handleExport() {
     setLastExportAt(state.lastExportAt);
     updateExportNote();
     setDataStatus(
-      `导出好了：${state.conversations.length} 段对话，${state.anchors.length} 个锚，${state.notes.length} 条笔记，${state.summaries.length} 条小结。`,
+      `导出好了：${state.conversations.length} 段对话，${state.anchors.length} 个锚，${state.notes.length} 条记忆，${state.summaries.length} 条小结。`,
       'success',
     );
   } catch (error) {
@@ -1928,8 +1998,8 @@ async function handleImportFile(event) {
     title: '导入备份',
     message: `会用文件里的 ${parsed.conversations.length} 段对话，替换手机里现在的 ${state.conversations.length} 段对话。\n${
       parsed.hasMemoryData
-        ? `备份里的 ${parsed.memory.anchors.length} 个锚、${parsed.memory.notes.length} 条笔记、${parsed.memory.summaries.length} 条小结也会一起恢复。`
-        : '这是旧版备份，不带记忆；你现在的底稿、锚、笔记和小结会保留。'
+        ? `备份里的 ${parsed.memory.anchors.length} 个锚、${parsed.memory.notes.length} 条记忆、${parsed.memory.summaries.length} 条小结也会一起恢复。`
+        : '这是旧版备份，不带记忆；你现在的底稿、锚、记忆和小结会保留。'
     }\nAPI key 会保留现在的，不会被文件覆盖。\n\n要继续吗？`,
     okText: '导入',
   });
@@ -2088,6 +2158,7 @@ function bindEvents() {
     clearTestResult();
   });
   refs.inputModel.addEventListener('change', saveSettingsFromInputs);
+  refs.inputThinking.addEventListener('change', saveSettingsFromInputs);
   refs.inputName.addEventListener('input', saveSettingsFromInputs);
   refs.inputPersona.addEventListener('input', saveSettingsFromInputs);
   refs.inputAutoMemory.addEventListener('change', saveSettingsFromInputs);
@@ -2191,6 +2262,7 @@ function setStaticIcons() {
 async function init() {
   setStaticIcons();
   populateModelSelect();
+  populateThinkingSelect();
   bindEvents();
   refs.input.maxLength = 12000;
   refs.memoryDocInput.maxLength = MEMORY_DOC_MAX_CHARS;
