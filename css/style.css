@@ -2520,6 +2520,243 @@ dialog::backdrop {
   }
 }
 
+/* Full-text chat search in the conversation sheet. */
+.conv-search-row {
+  margin-bottom: 10px;
+}
+
+.conv-search-row .text-input {
+  width: 100%;
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.chat-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 8px;
+}
+
+.chat-search-summary {
+  padding: 2px 2px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.chat-search-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+
+.chat-search-result:hover {
+  border-color: #d6b5ac;
+  background: #fffaf5;
+}
+
+.chat-search-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.chat-search-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-search-who {
+  flex: none;
+}
+
+.chat-search-snippet {
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.chat-search-snippet mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--rose-soft);
+  color: var(--rose-deep);
+}
+
+.msg.search-hit .bubble {
+  box-shadow:
+    0 0 0 2px var(--rose),
+    0 0 0 5px rgba(177, 107, 100, 0.12);
+  transition: box-shadow 0.25s ease;
+}
+
+/* Moments images, deletes, and the compose image strip. */
+.moment-images {
+  display: grid;
+  gap: 4px;
+  width: min(255px, 100%);
+  margin-top: 8px;
+}
+
+.moment-images.count-1 {
+  grid-template-columns: minmax(0, 235px);
+  width: auto;
+}
+
+.moment-images.count-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.moment-images.count-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.moment-images.count-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.moment-images.count-5,
+.moment-images.count-6,
+.moment-images.count-7,
+.moment-images.count-8,
+.moment-images.count-9 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.moment-image-button {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 4px;
+  background: #e8e2dd;
+}
+
+.moment-image-button img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.moment-images.count-1 .moment-image-button {
+  aspect-ratio: auto;
+  border-radius: 9px;
+}
+
+.moment-images.count-1 .moment-image-button img {
+  height: auto;
+  max-height: 260px;
+  object-fit: contain;
+}
+
+.moment-delete-button {
+  margin-left: auto;
+  padding: 1px 3px;
+  border: none;
+  background: transparent;
+  color: #a69a93;
+  font-size: 11px;
+}
+
+.moment-comment-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -1px 0 0 auto;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #a69a93;
+}
+
+.moment-comment-delete svg {
+  width: 11px;
+  height: 11px;
+}
+
+.phone-compose-image-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.phone-compose-image-tile {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1;
+  border-radius: 8px;
+  background: #eee7e1;
+}
+
+.phone-compose-image-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.phone-compose-image-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(35, 25, 22, 0.62);
+  color: #fff;
+}
+
+.phone-compose-image-remove svg {
+  width: 12px;
+  height: 12px;
+}
+
+.phone-compose-image-remove:disabled {
+  opacity: 0.4;
+}
+
+.phone-compose-image-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 10px;
+}
+
+.phone-compose-image-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .phone-close {
   position: absolute;
   top: 8px;

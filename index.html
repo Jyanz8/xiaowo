@@ -85,6 +85,7 @@
           <button class="send-btn stop-btn" id="btn-stop" type="button" aria-label="停止回复" hidden></button>
         </div>
         <input type="file" id="input-attachments" multiple hidden />
+        <input type="file" id="input-moment-images" multiple hidden />
       </footer>
     </div>
 
@@ -99,7 +100,18 @@
         </header>
         <div class="sheet-body">
           <button class="primary-btn new-chat-btn" id="btn-new-chat-sheet" type="button">新对话</button>
+          <div class="conv-search-row">
+            <input
+              class="text-input"
+              id="conv-search"
+              type="search"
+              placeholder="搜聊天原文…"
+              aria-label="搜索聊天原文"
+              autocomplete="off"
+            />
+          </div>
           <p class="status-line" id="list-status" hidden></p>
+          <div class="conv-search-results" id="conv-search-results" hidden></div>
           <div class="conv-list" id="conv-list" role="list"></div>
         </div>
       </div>

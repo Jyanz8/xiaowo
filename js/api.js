@@ -393,6 +393,77 @@ export async function uploadChatFile({ apiKey, file, purpose, signal }) {
   return data;
 }
 
+export async function chatCompletion({
+  apiKey,
+  model,
+  messages,
+  tools,
+  signal,
+  thinkingLevel = DEFAULT_THINKING_LEVEL,
+}) {
+  if (!apiKey) throw new ApiError('还没有填 API key。', { kind: 'auth' });
+  const body = {
+    model,
+    messages,
+    stream: false,
+    ...(Array.isArray(tools) && tools.length ? { tools } : {}),
+    ...thinkingRequestFields(thinkingLevel),
+  };
+  let response;
+  try {
+    response = await fetch(API_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    if ((error && error.name === 'AbortError') || (signal && signal.aborted)) throw makeAbortError();
+    throw networkError(error);
+  }
+  if (!response.ok) {
+    const detail = await readErrorDetail(response);
+    throw mapStatusError(response.status, detail.message || detail.raw);
+  }
+  let data;
+  try {
+    data = await response.json();
+  } catch (error) {
+    throw new ApiError('收到了看不懂的响应。', {
+      kind: 'server',
+      detail: truncateDetail(error && error.message ? error.message : String(error)),
+    });
+  }
+  const choice = data?.choices?.[0];
+  if (!choice || !choice.message) {
+    throw new ApiError('这次没有收到完整的回复。', { kind: 'empty' });
+  }
+  const message = choice.message;
+  const content = typeof message.content === 'string' ? message.content : '';
+  const reasoning =
+    typeof message.reasoning_content === 'string' ? message.reasoning_content : '';
+  const toolCalls = Array.isArray(message.tool_calls)
+    ? message.tool_calls.filter(
+        (call) =>
+          call &&
+          typeof call.id === 'string' &&
+          call.function &&
+          typeof call.function.name === 'string',
+      )
+    : [];
+  return {
+    content,
+    reasoning,
+    toolCalls,
+    finishReason: typeof choice.finish_reason === 'string' ? choice.finish_reason : '',
+    usage: data.usage || null,
+    message,
+  };
+}
+
 function digestTranscriptText(message) {
   const base = typeof message.content === 'string' ? message.content : '';
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];

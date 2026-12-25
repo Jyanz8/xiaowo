@@ -1,5 +1,5 @@
 export const APP_NAME = '小窝';
-export const APP_VERSION = '0.4.1';
+export const APP_VERSION = '0.5.0';
 
 export const DEFAULT_MODEL = 'deepseek-flash';
 export const AI_DISPLAY_FALLBACK = 'DeepSeek';

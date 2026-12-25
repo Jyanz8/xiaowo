@@ -571,6 +571,7 @@ function normalizeComment(raw) {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
     author: raw.author === 'assistant' ? 'assistant' : 'user',
     text: limitText(text, 1200),
+    awaitingAutoReply: raw.awaitingAutoReply === true,
     createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
   };
 }
@@ -578,7 +579,13 @@ function normalizeComment(raw) {
 function normalizeMoment(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const text = typeof raw.text === 'string' ? raw.text.trim() : '';
-  if (!text) return null;
+  const images = Array.isArray(raw.images)
+    ? raw.images
+        .map(normalizeAttachment)
+        .filter((attachment) => attachment && attachment.kind === 'image')
+        .slice(0, 9)
+    : [];
+  if (!text && !images.length) return null;
   const comments = Array.isArray(raw.comments)
     ? raw.comments.map(normalizeComment).filter(Boolean)
     : [];
@@ -586,6 +593,7 @@ function normalizeMoment(raw) {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
     author: raw.author === 'assistant' ? 'assistant' : 'user',
     text: text.slice(0, 4000),
+    images,
     comments,
     awaitingAutoReply: raw.awaitingAutoReply === true,
     chatInjectedAt: isValidIsoDate(raw.chatInjectedAt) ? raw.chatInjectedAt : '',

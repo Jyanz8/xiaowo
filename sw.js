@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xiaowo-v0.4.1';
+const CACHE_NAME = 'xiaowo-v0.5.0';
 
 const APP_ASSETS = [
   './index.html',

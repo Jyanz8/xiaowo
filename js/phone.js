@@ -104,6 +104,74 @@ export function buildActionPrompt(today = localDateOnly()) {
 动作块只在确实想做时出现，不要每轮都用；一次最多一个块，块里可以是一个数组。不要在正文里提到这个块。`;
 }
 
+export function buildAssistantActionTools() {
+  return [
+    {
+      type: 'function',
+      function: {
+        name: 'pin_message',
+        description:
+          '把最近对话里已经出现的一句原话钉成锚，永久保存。quote 必须逐字来自对话里的某条消息，不能改写。只有真的觉得这句话值得永远留住时才用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            quote: {
+              type: 'string',
+              description: '要钉住的对话原话，逐字引用。',
+            },
+          },
+          required: ['quote'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'post_moment',
+        description:
+          '以你自己的身份发一条朋友圈。只有你突然真的想分享时才用；不要为了用工具而发。',
+        parameters: {
+          type: 'object',
+          properties: {
+            text: {
+              type: 'string',
+              description: '朋友圈正文，第一人称的短句。',
+            },
+          },
+          required: ['text'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'create_countdown',
+        description:
+          '帮对方记一个倒计时或重要日子。只有对方明确提到，或你确定要记时才用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: '短标题。' },
+            date: { type: 'string', description: '日期，必须是 YYYY-MM-DD。' },
+            pinned: {
+              type: 'boolean',
+              description: '是否放到小手机桌面卡片。',
+            },
+          },
+          required: ['title', 'date'],
+        },
+      },
+    },
+  ];
+}
+
+export function buildActionCheckPrompt(today = localDateOnly()) {
+  return `你刚刚和对方聊完。你可以用小手机里的工具做一点小动作，但绝大多数时候不需要做任何事。
+只有真的想钉住一句原话、真的想发一条朋友圈，或确定要帮对方记一个倒计时时，才调用对应工具。
+一次最多每个动作调用一次；没有想做的就不要调用工具。工具会真实写入，不要编造工具结果，也不要用普通回复代替工具调用。
+今天日期：${today}。`;
+}
+
 export function selectLatestMomentForChat(moments, now = Date.now()) {
   if (!Array.isArray(moments) || !moments.length) return null;
   const latest = [...moments].sort(
@@ -126,9 +194,16 @@ function formatComment(comment) {
 
 function formatLatestMoment(moment) {
   if (!moment) return '';
+  const imageCount = Array.isArray(moment.images) ? moment.images.length : 0;
+  const text = collapseWhitespace(moment.text);
+  const body = text
+    ? `“${text}”${imageCount ? `（带 ${imageCount} 张图片）` : ''}`
+    : imageCount
+      ? `（发了 ${imageCount} 张图片）`
+      : '“……”';
   const lines = [
     `${roleLabel(moment.author)}在 ${formatDateOnly(moment.createdAt) || '某天'} 发了一条朋友圈：`,
-    `“${collapseWhitespace(moment.text)}”`,
+    body,
   ];
   if (Array.isArray(moment.comments) && moment.comments.length) {
     lines.push('下面的留言：');

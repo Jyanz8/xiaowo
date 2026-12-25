@@ -47,6 +47,7 @@ import {
 import {
   ApiError,
   buildPromptMessages,
+  chatCompletion,
   createMemoryDigest,
   promptUsesAttachmentModel,
   streamChat,
@@ -65,7 +66,8 @@ import {
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
 import {
-  buildActionPrompt,
+  buildActionCheckPrompt,
+  buildAssistantActionTools,
   buildPhoneContext,
   findQuoteSource,
   parseAssistantActions,
@@ -122,12 +124,15 @@ const refs = {
   input: $('#input'),
   btnAttach: $('#btn-attach'),
   inputAttachments: $('#input-attachments'),
+  inputMomentImages: $('#input-moment-images'),
   attachmentTray: $('#attachment-tray'),
   btnSend: $('#btn-send'),
   btnStop: $('#btn-stop'),
   dialogConversations: $('#dialog-conversations'),
   btnNewChatSheet: $('#btn-new-chat-sheet'),
   convList: $('#conv-list'),
+  convSearch: $('#conv-search'),
+  convSearchResults: $('#conv-search-results'),
   listStatus: $('#list-status'),
   dialogSettings: $('#dialog-settings'),
   inputKey: $('#input-key'),
@@ -230,6 +235,9 @@ const state = {
   momentCommentDrafts: {},
   momentSearchOpen: false,
   momentDraft: '',
+  momentImages: [],
+  momentImageBusy: false,
+  chatSearchQuery: '',
   pendingAttachments: [],
   attachmentBusy: false,
   attachmentStatus: '',
@@ -243,6 +251,7 @@ let renameResolver = null;
 let editTextResolver = null;
 const momentReplyJobs = new Set();
 let momentReplyRunning = false;
+const assistantActionChecks = new Set();
 
 function sortConversations() {
   state.conversations.sort((a, b) => {
@@ -1857,7 +1866,10 @@ function renderPhoneHome() {
       makeNode(
         'span',
         'phone-widget-moment-text',
-        clampText(latest.text || attachmentPreviewLabel(latest.attachments) || '…', 42),
+        clampText(
+          latest.text || attachmentPreviewLabel(latest.images) || '…',
+          42,
+        ),
       ),
     );
     row.append(body);
@@ -1943,7 +1955,11 @@ function renderPhoneHome() {
 function momentMatchesSearch(moment, query) {
   if (!query) return true;
   const needle = query.toLowerCase();
-  const text = [moment.text, ...(moment.comments || []).map((comment) => comment.text)]
+  const text = [
+    moment.text,
+    ...(moment.images || []).map((image) => image.name || ''),
+    ...(moment.comments || []).map((comment) => comment.text),
+  ]
     .join(' ')
     .toLowerCase();
   return text.includes(needle);
@@ -2006,12 +2022,12 @@ function renderMomentsView() {
   }
 
   const toggleRow = makeNode('label', 'moment-auto-row');
-  toggleRow.append(makeNode('span', '', '我发完动态，它自动留言'));
+  toggleRow.append(makeNode('span', '', '我发动态或留言，它自动接话'));
   const toggle = makeNode('input', 'phone-toggle');
   toggle.id = 'phone-moment-auto-reply';
   toggle.type = 'checkbox';
   toggle.checked = state.settings.momentAutoReply !== false;
-  toggle.setAttribute('aria-label', '我发朋友圈后它自动留言');
+  toggle.setAttribute('aria-label', '我发朋友圈或留言后它自动接话');
   toggle.addEventListener('change', () => {
     state.settings.momentAutoReply = toggle.checked;
     saveSettings(state.settings);
@@ -2024,6 +2040,74 @@ function renderMomentsView() {
   wrapper.append(list);
   screen.append(wrapper);
   renderMomentList();
+}
+
+function openMomentImagePicker() {
+  if (!refs.inputMomentImages || state.momentImageBusy) return;
+  if (state.momentImages.length >= 9) {
+    showToast('一条动态最多 9 张图片');
+    return;
+  }
+  refs.inputMomentImages.accept = IMAGE_ACCEPT;
+  refs.inputMomentImages.value = '';
+  refs.inputMomentImages.click();
+}
+
+function removeMomentImageDraft(id) {
+  if (state.momentImageBusy) return;
+  state.momentImages = state.momentImages.filter((image) => image.id !== id);
+  if (state.phoneView === 'compose') renderPhone();
+}
+
+async function handleMomentImageSelection(event) {
+  const fileList = event.target.files ? Array.from(event.target.files) : [];
+  event.target.value = '';
+  if (!fileList.length || state.momentImageBusy) return;
+  const remaining = Math.max(0, 9 - state.momentImages.length);
+  if (!remaining) {
+    showToast('一条动态最多 9 张图片');
+    return;
+  }
+  const chosen = fileList.slice(0, remaining);
+  if (fileList.length > chosen.length) showToast('一条动态最多 9 张图片，多出来的没加');
+  state.momentImageBusy = true;
+  if (state.phoneView === 'compose') renderPhone();
+  const problems = [];
+  try {
+    for (const file of chosen) {
+      const info = classifyFile(file);
+      if (!info || info.kind !== 'image') {
+        problems.push(`${file.name} 不是支持的图片`);
+        continue;
+      }
+      if (file.size > info.maxBytes) {
+        problems.push(`${file.name} 太大了`);
+        continue;
+      }
+      try {
+        const compressed = await compressImageFile(file);
+        state.momentImages.push({
+          id: newId(),
+          kind: 'image',
+          name: file.name || '图片',
+          mime: compressed.mime,
+          size: compressed.size,
+          width: compressed.width,
+          height: compressed.height,
+          dataUrl: compressed.dataUrl,
+        });
+      } catch (error) {
+        console.warn('Could not compress moment image', error);
+        problems.push(`${file.name} 图片读不出来`);
+      }
+    }
+  } finally {
+    state.momentImageBusy = false;
+    if (state.phoneView === 'compose') renderPhone();
+    if (problems.length) {
+      showToast(problems.length > 1 ? `${problems[0]}；还有 ${problems.length - 1} 张没加上` : problems[0]);
+    }
+  }
 }
 
 function renderMomentComposeView() {
@@ -2039,34 +2123,72 @@ function renderMomentComposeView() {
   const publish = makeNode('button', 'phone-appbar-publish', '发表');
   publish.id = 'phone-post-btn';
   publish.type = 'button';
-  publish.disabled = !state.momentDraft.trim();
+  publish.disabled =
+    state.momentImageBusy || (!state.momentDraft.trim() && !state.momentImages.length);
   textarea.addEventListener('input', () => {
     state.momentDraft = textarea.value;
-    publish.disabled = !state.momentDraft.trim();
+    publish.disabled =
+      state.momentImageBusy || (!state.momentDraft.trim() && !state.momentImages.length);
   });
+  const imageGrid = makeNode('div', 'phone-compose-image-grid');
+  for (const image of state.momentImages) {
+    const tile = makeNode('div', 'phone-compose-image-tile');
+    const img = document.createElement('img');
+    img.src = image.dataUrl;
+    img.alt = image.name || '图片';
+    img.draggable = false;
+    const remove = makeNode('button', 'phone-compose-image-remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `移除 ${image.name || '图片'}`);
+    remove.disabled = state.momentImageBusy;
+    applyIcon(remove, 'close');
+    remove.addEventListener('click', () => removeMomentImageDraft(image.id));
+    tile.append(img, remove);
+    imageGrid.append(tile);
+  }
+  const imageBar = makeNode('div', 'phone-compose-image-bar');
+  const imageButton = makeNode(
+    'button',
+    'small-btn phone-compose-image-button',
+    state.momentImageBusy ? '处理中…' : '添加图片',
+  );
+  imageButton.type = 'button';
+  imageButton.disabled = state.momentImageBusy || state.momentImages.length >= 9;
+  imageButton.addEventListener('click', openMomentImagePicker);
+  imageBar.append(
+    imageButton,
+    makeNode(
+      'span',
+      'phone-compose-image-hint',
+      state.momentImages.length ? `已选 ${state.momentImages.length} / 9` : '最多 9 张',
+    ),
+  );
   const tip = makeNode(
     'div',
     'phone-compose-tip',
     state.settings.momentAutoReply
-      ? '发完它就能在朋友圈看到，也会来留言。'
+      ? '发完它就能在朋友圈看到，也会来留言或接话。'
       : '发完它就能在朋友圈看到。',
   );
   publish.addEventListener('click', async () => {
     const text = state.momentDraft.trim();
-    if (!text) return;
+    if (state.momentImageBusy || (!text && !state.momentImages.length)) return;
     publish.disabled = true;
-    const ok = await postUserMoment(text);
+    const ok = await postUserMoment(text, state.momentImages);
     if (!ok) {
       publish.disabled = false;
       return;
     }
     state.momentDraft = '';
+    state.momentImages = [];
     state.momentSearch = '';
     state.momentSearchOpen = false;
     state.phoneView = 'moments';
     renderPhone();
   });
-  wrapper.append(textarea, tip);
+  wrapper.append(textarea);
+  if (state.momentImages.length) wrapper.append(imageGrid);
+  wrapper.append(imageBar, tip);
   screen.append(wrapper);
   if (refs.phoneAppbarRight) refs.phoneAppbarRight.append(publish);
   requestAnimationFrame(() => textarea.focus());
@@ -2101,12 +2223,33 @@ function buildMomentCard(moment) {
   const main = makeNode('div', 'moment-entry-main');
   const authorName =
     moment.author === 'assistant' ? customName(state.settings.aiName) || '它' : '你';
-  main.append(
-    makeNode('div', 'moment-name', authorName),
-    makeNode('div', 'moment-text', moment.text),
-  );
+  main.append(makeNode('div', 'moment-name', authorName));
+  if (moment.text) main.append(makeNode('div', 'moment-text', moment.text));
+  const images = Array.isArray(moment.images) ? moment.images : [];
+  if (images.length) {
+    const grid = makeNode('div', `moment-images count-${Math.min(images.length, 9)}`);
+    for (const image of images) {
+      const imageButton = makeNode('button', 'moment-image-button');
+      imageButton.type = 'button';
+      imageButton.setAttribute('aria-label', `查看图片：${image.name || '图片'}`);
+      const img = document.createElement('img');
+      img.src = image.dataUrl;
+      img.alt = image.name || '图片';
+      img.loading = 'lazy';
+      img.draggable = false;
+      imageButton.append(img);
+      imageButton.addEventListener('click', () => openImagePreview(image.dataUrl, image.name));
+      grid.append(imageButton);
+    }
+    main.append(grid);
+  }
   const meta = makeNode('div', 'moment-meta');
   meta.append(makeNode('span', 'moment-time', formatRelativeTime(moment.createdAt)));
+  const deleteMomentButton = makeNode('button', 'moment-delete-button', '删除');
+  deleteMomentButton.type = 'button';
+  deleteMomentButton.setAttribute('aria-label', '删除这条动态');
+  deleteMomentButton.addEventListener('click', () => deleteMoment(moment.id));
+  meta.append(deleteMomentButton);
   main.append(meta);
 
   const commentList = Array.isArray(moment.comments) ? moment.comments : [];
@@ -2124,7 +2267,20 @@ function buildMomentCard(moment) {
         ),
         makeNode('span', 'moment-comment-text', comment.text),
       );
+      const removeComment = makeNode('button', 'moment-comment-delete');
+      removeComment.type = 'button';
+      removeComment.setAttribute('aria-label', '删除这条留言');
+      applyIcon(removeComment, 'close');
+      removeComment.addEventListener('click', () =>
+        deleteMomentComment(moment.id, comment.id),
+      );
+      row.append(removeComment);
       commentsBox.append(row);
+      if (comment.awaitingAutoReply) {
+        commentsBox.append(
+          makeNode('div', 'moment-comment moment-comment-pending', '它正在接话…'),
+        );
+      }
     }
     if (moment.awaitingAutoReply) {
       commentsBox.append(
@@ -2157,11 +2313,19 @@ function buildMomentCard(moment) {
   return card;
 }
 
-async function postUserMoment(text) {
+async function postUserMoment(text, images = []) {
+  const cleanImages = Array.isArray(images)
+    ? images
+        .filter((image) => image && image.kind === 'image' && image.dataUrl)
+        .map((image) => ({ ...image }))
+        .slice(0, 9)
+    : [];
+  if (!text && !cleanImages.length) return false;
   const moment = {
     id: newId(),
     author: 'user',
     text: text.slice(0, 2000),
+    images: cleanImages,
     comments: [],
     awaitingAutoReply: state.settings.momentAutoReply !== false,
     chatInjectedAt: '',
@@ -2187,6 +2351,7 @@ async function addMomentComment(momentId, text) {
     id: newId(),
     author: 'user',
     text: text.trim().slice(0, 1200),
+    awaitingAutoReply: state.settings.momentAutoReply !== false,
     createdAt: nowIso(),
   };
   if (!comment.text) return;
@@ -2201,6 +2366,7 @@ async function addMomentComment(momentId, text) {
   }
   delete state.momentCommentDrafts[momentId];
   renderMomentList();
+  if (comment.awaitingAutoReply) queueCommentReply(momentId, comment.id);
 }
 
 function isTypingInPhone() {
@@ -2212,9 +2378,62 @@ function isTypingInPhone() {
   );
 }
 
+async function deleteMoment(momentId) {
+  const moment = state.moments.find((item) => item.id === momentId);
+  if (!moment) return;
+  const ok = await askConfirm({
+    title: '删除这条动态？',
+    message: '动态和下面的留言会一起删掉。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeMoment(momentId);
+  } catch (error) {
+    console.error('Could not delete moment', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.moments = state.moments.filter((item) => item.id !== momentId);
+  delete state.momentCommentDrafts[momentId];
+  renderMomentList();
+  showToast('删掉了');
+}
+
+async function deleteMomentComment(momentId, commentId) {
+  const moment = state.moments.find((item) => item.id === momentId);
+  if (!moment) return;
+  const comments = Array.isArray(moment.comments) ? moment.comments : [];
+  if (!comments.some((comment) => comment.id === commentId)) return;
+  const ok = await askConfirm({
+    title: '删除这条留言？',
+    message: '只删这一条留言。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  moment.comments = comments.filter((comment) => comment.id !== commentId);
+  try {
+    await putMoment(moment);
+  } catch (error) {
+    console.error('Could not delete moment comment', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  renderMomentList();
+  showToast('删掉了');
+}
+
 function queueMomentReply(momentId) {
   if (!state.settings.momentAutoReply) return;
-  momentReplyJobs.add(momentId);
+  momentReplyJobs.add(JSON.stringify({ kind: 'post', momentId }));
+  runMomentReplyQueue();
+}
+
+function queueCommentReply(momentId, commentId) {
+  if (!state.settings.momentAutoReply) return;
+  momentReplyJobs.add(JSON.stringify({ kind: 'comment', momentId, commentId }));
   runMomentReplyQueue();
 }
 
@@ -2222,7 +2441,16 @@ function resumePendingMomentReplies() {
   if (!state.settings.momentAutoReply) return;
   if (!state.settings.apiKey.trim() || state.offline) return;
   for (const moment of state.moments) {
-    if (moment.awaitingAutoReply) momentReplyJobs.add(moment.id);
+    if (moment.awaitingAutoReply) {
+      momentReplyJobs.add(JSON.stringify({ kind: 'post', momentId: moment.id }));
+    }
+    for (const comment of moment.comments || []) {
+      if (comment.awaitingAutoReply) {
+        momentReplyJobs.add(
+          JSON.stringify({ kind: 'comment', momentId: moment.id, commentId: comment.id }),
+        );
+      }
+    }
   }
   runMomentReplyQueue();
 }
@@ -2234,13 +2462,25 @@ async function runMomentReplyQueue() {
     while (momentReplyJobs.size) {
       if (!state.settings.momentAutoReply) break;
       if (state.offline || !state.settings.apiKey.trim()) break;
-      const momentId = momentReplyJobs.values().next().value;
-      momentReplyJobs.delete(momentId);
-      const moment = state.moments.find((item) => item.id === momentId);
-      if (!moment || !moment.awaitingAutoReply) continue;
+      const token = momentReplyJobs.values().next().value;
+      momentReplyJobs.delete(token);
+      let job;
+      try {
+        job = JSON.parse(token);
+      } catch {
+        continue;
+      }
+      const moment = state.moments.find((item) => item.id === job.momentId);
+      if (!moment) continue;
+      let comment = null;
+      if (job.kind === 'post' && !moment.awaitingAutoReply) continue;
+      if (job.kind === 'comment') {
+        comment = (moment.comments || []).find((item) => item.id === job.commentId);
+        if (!comment || !comment.awaitingAutoReply) continue;
+      }
       const generation = state.phoneGeneration;
       try {
-        await generateMomentReply(moment, generation);
+        await generateMomentInteraction({ moment, mode: job.kind, comment, generation });
       } catch (error) {
         console.warn('Could not generate a moment reply', error);
         break;
@@ -2251,20 +2491,41 @@ async function runMomentReplyQueue() {
   }
 }
 
-async function generateMomentReply(moment, generation) {
+async function generateMomentInteraction({ moment, mode, comment = null, generation }) {
   const apiKey = state.settings.apiKey.trim();
   if (!apiKey || state.offline) throw new Error('No connection or key');
+  const images = Array.isArray(moment.images)
+    ? moment.images.filter((image) => image && image.kind === 'image' && image.dataUrl)
+    : [];
+  const momentText =
+    typeof moment.text === 'string' && moment.text.trim()
+      ? moment.text.trim()
+      : images.length
+        ? '（只发了图片）'
+        : '';
+  const thread = (Array.isArray(moment.comments) ? moment.comments : [])
+    .map(
+      (item) =>
+        `${item.author === 'assistant' ? '你' : '对方'}：${item.text || ''}`,
+    )
+    .join('\n');
+  const content =
+    mode === 'comment' && comment
+      ? `对方在你的朋友圈下面给你留了言。\n\n原动态：\n${momentText}${
+          thread ? `\n\n现在的留言：\n${thread}` : ''
+        }\n\n要回应的那条留言：${comment.text || ''}`
+      : `对方发了一条朋友圈：\n\n${momentText}`;
+  const pseudoMessage = {
+    id: `moment-message-${moment.id}-${mode}-${comment ? comment.id : 'post'}`,
+    role: 'user',
+    content,
+    createdAt: moment.createdAt,
+  };
+  if (images.length) pseudoMessage.attachments = images;
   const pseudoConversation = {
     id: `moment-${moment.id}`,
     title: '朋友圈',
-    messages: [
-      {
-        id: `moment-message-${moment.id}`,
-        role: 'user',
-        content: `对方发了一条朋友圈：\n\n${moment.text}`,
-        createdAt: moment.createdAt,
-      },
-    ],
+    messages: [pseudoMessage],
   };
   const memoryContext = buildMemoryContext({
     currentConversation: pseudoConversation,
@@ -2286,7 +2547,9 @@ async function generateMomentReply(moment, generation) {
     memoryText: commentMemory,
     messages: pseudoConversation.messages,
     systemTail:
-      '你正在看对方刚发的朋友圈。请只写一句自然、简短的留言正文，不要解释，不要用“留言：”开头，也不要加动作块。',
+      mode === 'comment'
+        ? '对方刚在你的朋友圈下面给你留了言。请只写一句自然、简短的回应，直接接话，不要解释，不要用“留言：”开头。'
+        : '你正在看对方刚发的朋友圈。请只写一句自然、简短的留言正文，不要解释，不要用“留言：”开头，也不要加动作块。',
   });
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 120000);
@@ -2294,7 +2557,7 @@ async function generateMomentReply(moment, generation) {
   try {
     result = await streamChat({
       apiKey,
-      model: state.settings.model,
+      model: images.length ? 'deepseek-flash' : state.settings.model,
       messages: promptMessages,
       signal: controller.signal,
       thinkingLevel: state.settings.thinkingLevel,
@@ -2307,14 +2570,21 @@ async function generateMomentReply(moment, generation) {
   if (!text) throw new Error('Empty moment reply');
   const currentMoment = state.moments.find((item) => item.id === moment.id);
   if (!currentMoment) return;
+  const currentComment =
+    mode === 'comment' && comment
+      ? (currentMoment.comments || []).find((item) => item.id === comment.id)
+      : null;
+  if (mode === 'comment' && !currentComment) return;
   currentMoment.comments = currentMoment.comments || [];
   currentMoment.comments.push({
     id: newId(),
     author: 'assistant',
     text: text.slice(0, 1200),
+    awaitingAutoReply: false,
     createdAt: nowIso(),
   });
-  currentMoment.awaitingAutoReply = false;
+  if (mode === 'post') currentMoment.awaitingAutoReply = false;
+  if (currentComment) currentComment.awaitingAutoReply = false;
   try {
     await putMoment(currentMoment);
   } catch (error) {
@@ -2328,7 +2598,7 @@ async function generateMomentReply(moment, generation) {
   ) {
     renderMomentList();
   } else {
-    showToast('它在朋友圈给你留言了');
+    showToast(mode === 'comment' ? '它在朋友圈接你的话了' : '它在朋友圈给你留言了');
   }
 }
 
@@ -2738,6 +3008,13 @@ async function deleteCountdownById(id) {
 function openConversations() {
   if (state.streaming) return;
   setListStatus('');
+  state.chatSearchQuery = '';
+  if (refs.convSearch) refs.convSearch.value = '';
+  if (refs.convSearchResults) {
+    refs.convSearchResults.hidden = true;
+    refs.convSearchResults.replaceChildren();
+  }
+  if (refs.convList) refs.convList.hidden = false;
   renderConversationList();
   if (!refs.dialogConversations.open) refs.dialogConversations.showModal();
 }
@@ -2796,6 +3073,115 @@ function renderConversationList() {
     row.append(main, more);
     refs.convList.append(row);
   }
+}
+
+function searchRoleLabel(role) {
+  if (role !== 'assistant') return '我';
+  return customName(state.settings.aiName) || '它';
+}
+
+function createSearchSnippet(text, query, maxChars = 160) {
+  const source = collapseWhitespace(text);
+  const needle = query.toLowerCase();
+  const lower = source.toLowerCase();
+  const first = lower.indexOf(needle);
+  let start = 0;
+  if (first > 60) start = first - 48;
+  const end = Math.min(source.length, start + maxChars);
+  const snippet = source.slice(start, end);
+  const fragment = document.createDocumentFragment();
+  if (start > 0) fragment.append(document.createTextNode('…'));
+  if (!needle) {
+    fragment.append(document.createTextNode(snippet));
+  } else {
+    const snippetLower = snippet.toLowerCase();
+    let cursor = 0;
+    while (cursor < snippet.length) {
+      const index = snippetLower.indexOf(needle, cursor);
+      if (index === -1) break;
+      if (index > cursor) {
+        fragment.append(document.createTextNode(snippet.slice(cursor, index)));
+      }
+      const mark = document.createElement('mark');
+      mark.textContent = snippet.slice(index, index + needle.length);
+      fragment.append(mark);
+      cursor = index + needle.length;
+    }
+    if (cursor < snippet.length) fragment.append(document.createTextNode(snippet.slice(cursor)));
+  }
+  if (end < source.length) fragment.append(document.createTextNode('…'));
+  return fragment;
+}
+
+function renderChatSearchResults(rawQuery) {
+  const results = refs.convSearchResults;
+  if (!results) return;
+  const query = String(rawQuery || '').trim();
+  if (!query) {
+    results.hidden = true;
+    results.replaceChildren();
+    if (refs.convList) refs.convList.hidden = false;
+    return;
+  }
+  if (refs.convList) refs.convList.hidden = true;
+  results.hidden = false;
+  results.replaceChildren();
+  const needle = query.toLowerCase();
+  const matches = [];
+  for (const conversation of state.conversations) {
+    for (const message of conversation.messages) {
+      const text = messagePreviewText(message);
+      if (!text || !text.toLowerCase().includes(needle)) continue;
+      matches.push({ conversation, message, text });
+    }
+  }
+  matches.sort((a, b) => Date.parse(b.message.createdAt || '') - Date.parse(a.message.createdAt || ''));
+  const shown = matches.slice(0, 100);
+  results.append(
+    makeNode(
+      'div',
+      'chat-search-summary',
+      matches.length
+        ? `找到 ${matches.length} 条原文${matches.length > shown.length ? '，先显示最近 100 条' : ''}`
+        : '没有找到相关的聊天原文',
+    ),
+  );
+  for (const match of shown) {
+    const button = makeNode('button', 'chat-search-result');
+    button.type = 'button';
+    const meta = makeNode('div', 'chat-search-meta');
+    meta.append(
+      makeNode('span', 'chat-search-title', clampText(match.conversation.title || '新对话', 26)),
+      makeNode(
+        'span',
+        'chat-search-who',
+        `${searchRoleLabel(match.message.role)} · ${formatDateOnly(match.message.createdAt) || formatRelativeTime(match.message.createdAt)}`,
+      ),
+    );
+    button.append(meta);
+    const snippet = makeNode('div', 'chat-search-snippet');
+    snippet.append(createSearchSnippet(match.text, query));
+    button.append(snippet);
+    button.addEventListener('click', () => {
+      jumpToSearchResult(match.conversation.id, match.message.id);
+    });
+    results.append(button);
+  }
+}
+
+function jumpToSearchResult(conversationId, messageId) {
+  const conversation = state.conversations.find((item) => item.id === conversationId);
+  if (!conversation) return;
+  selectConversation(conversationId, { closeDialog: true });
+  requestAnimationFrame(() => {
+    const row = [...refs.messages.querySelectorAll('.msg')].find(
+      (element) => element.dataset.messageId === messageId,
+    );
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('search-hit');
+    window.setTimeout(() => row.classList.remove('search-hit'), 2600);
+  });
 }
 
 function makeActionButton(label, danger, handler) {
@@ -3228,7 +3614,6 @@ async function generateReply(conversation) {
   const promptMessages = buildPromptMessages(conversation, state.settings, {
     memoryText,
     messages: recentMessages,
-    systemTail: buildActionPrompt(today),
   });
   const usesAttachmentModel = promptUsesAttachmentModel(promptMessages);
   const modelUsed = usesAttachmentModel ? 'deepseek-flash' : state.settings.model;
@@ -3309,13 +3694,6 @@ async function generateReply(conversation) {
     sortConversations();
     state.error = null;
     await persistConversation(conversation);
-    let actionNotices = [];
-    if (parsedReply.actions.length) {
-      actionNotices = await applyAssistantActions(parsedReply.actions, {
-        conversation,
-        assistantMessage: assistant,
-      });
-    }
     if (latestMomentForChat) {
       latestMomentForChat.chatInjectedAt = nowIso();
       try {
@@ -3329,8 +3707,15 @@ async function generateReply(conversation) {
     renderChat();
     if (stick) requestAnimationFrame(() => scrollToBottom(true));
     updateComposer();
-    if (actionNotices.length) {
-      showToast(actionNotices.join('；'));
+    const actionTranscript = buildActionTranscript(conversation);
+    if (actionTranscript) {
+      window.setTimeout(() => {
+        void runAssistantActionCheck({
+          conversationId: conversation.id,
+          assistantId: assistant.id,
+          transcript: actionTranscript,
+        });
+      }, 0);
     }
     window.setTimeout(() => maybeAutoSummarize(conversation.id), 0);
   } catch (error) {
@@ -3389,80 +3774,244 @@ async function generateReply(conversation) {
   }
 }
 
-async function applyAssistantActions(actions, { conversation, assistantMessage }) {
-  const notices = [];
-  for (const action of actions) {
-    try {
-      if (action.type === 'pin') {
-        let source = findQuoteSource(conversation, action.quote);
-        let sourceConversation = conversation;
-        if (!source) {
-          const otherConversations = state.conversations
-            .filter((item) => item && item.id !== conversation.id)
-            .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
-          for (const candidate of otherConversations) {
-            const candidateSource = findQuoteSource(candidate, action.quote);
-            if (candidateSource) {
-              source = candidateSource;
-              sourceConversation = candidate;
-              break;
-            }
-          }
-        }
-        if (!source || !source.message) continue;
-        const text = source.text.trim();
-        const duplicate = state.anchors.some(
-          (anchor) =>
-            anchor.messageId === source.message.id && String(anchor.text || '').trim() === text,
-        );
-        if (duplicate) continue;
-        const anchor = {
-          id: newId(),
-          text,
-          role: source.message.role === 'assistant' ? 'assistant' : 'user',
-          conversationId: sourceConversation.id,
-          conversationTitle: sourceConversation.title || '新对话',
-          messageId: source.message.id,
-          messageCreatedAt: source.message.createdAt || nowIso(),
-          createdAt: nowIso(),
-        };
-        await putAnchor(anchor);
-        state.anchors.unshift(anchor);
-        notices.push('它自己钉了一句');
-      } else if (action.type === 'moment') {
-        const moment = {
-          id: newId(),
-          author: 'assistant',
-          text: action.text,
-          comments: [],
-          awaitingAutoReply: false,
-          chatInjectedAt: '',
-          createdAt: nowIso(),
-        };
-        await putMoment(moment);
-        state.moments.unshift(moment);
-        notices.push('它发了一条朋友圈');
-      } else if (action.type === 'countdown') {
-        if (!isDateOnly(action.date)) continue;
-        const countdown = {
-          id: newId(),
-          title: action.title,
-          date: action.date,
-          createdBy: 'assistant',
-          pinned: action.pinned === true,
-          createdAt: nowIso(),
-          updatedAt: nowIso(),
-        };
-        await putCountdown(countdown);
-        state.countdowns.unshift(countdown);
-        notices.push('它记了一个倒计时');
-      }
-    } catch (error) {
-      console.error('Could not apply assistant action', action, error);
+function buildActionTranscript(conversation) {
+  const messages =
+    conversation && Array.isArray(conversation.messages)
+      ? conversation.messages.slice(-8)
+      : [];
+  const lines = [];
+  for (const message of messages) {
+    const text = messagePreviewText(message).trim();
+    if (!text) continue;
+    const who = message.role === 'assistant' ? '你' : '对方';
+    lines.push(`${who}：${clampText(text, 1400)}`);
+  }
+  return lines.join('\n\n');
+}
+
+function refreshAnchorNotes() {
+  const anchoredIds = new Set(
+    state.anchors.map((anchor) => anchor.messageId).filter(Boolean),
+  );
+  for (const row of refs.messages.querySelectorAll('.msg')) {
+    if (!anchoredIds.has(row.dataset.messageId)) continue;
+    const body = row.querySelector('.msg-body');
+    if (!body) continue;
+    let note = body.querySelector('.msg-note');
+    if (!note) {
+      note = makeNode('div', 'msg-note', '');
+      const actions = body.querySelector('.msg-actions');
+      if (actions) body.insertBefore(note, actions);
+      else body.append(note);
+    }
+    if (!note.textContent.includes('已钉成锚')) {
+      note.textContent = note.textContent ? `${note.textContent} · 已钉成锚` : '已钉成锚';
     }
   }
-  if (refs.dialogPhone.open) renderPhone();
-  return notices;
+}
+
+async function executeAssistantTool(name, args, conversation) {
+  if (name === 'pin_message') {
+    const quote = typeof args.quote === 'string' ? args.quote.trim() : '';
+    if (quote.length < 2) return { result: '没有给出一句原话，没有钉。', notice: '' };
+    let source = findQuoteSource(conversation, quote);
+    let sourceConversation = conversation;
+    if (!source) {
+      const otherConversations = state.conversations
+        .filter((item) => item && item.id !== conversation.id)
+        .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+      for (const candidate of otherConversations) {
+        const candidateSource = findQuoteSource(candidate, quote);
+        if (candidateSource) {
+          source = candidateSource;
+          sourceConversation = candidate;
+          break;
+        }
+      }
+    }
+    if (!source || !source.message) {
+      return { result: '没有找到这句原话，没有钉上。', notice: '' };
+    }
+    const text = source.text.trim();
+    const duplicate = state.anchors.some(
+      (anchor) =>
+        anchor.messageId === source.message.id && String(anchor.text || '').trim() === text,
+    );
+    if (duplicate) return { result: '这句已经钉过了。', notice: '' };
+    const anchor = {
+      id: newId(),
+      text,
+      role: source.message.role === 'assistant' ? 'assistant' : 'user',
+      conversationId: sourceConversation.id,
+      conversationTitle: sourceConversation.title || '新对话',
+      messageId: source.message.id,
+      messageCreatedAt: source.message.createdAt || nowIso(),
+      createdAt: nowIso(),
+    };
+    try {
+      await putAnchor(anchor);
+    } catch (error) {
+      console.error('Could not pin through tool', error);
+      return { result: '钉锚失败了，这次没有保存。', notice: '' };
+    }
+    state.anchors.unshift(anchor);
+    return { result: `已经钉住了：“${text}”`, notice: '它自己钉了一句' };
+  }
+  if (name === 'post_moment') {
+    const text = typeof args.text === 'string' ? args.text.trim() : '';
+    if (!text) return { result: '朋友圈正文是空的，没有发。', notice: '' };
+    const moment = {
+      id: newId(),
+      author: 'assistant',
+      text: text.slice(0, 2000),
+      images: [],
+      comments: [],
+      awaitingAutoReply: false,
+      chatInjectedAt: '',
+      createdAt: nowIso(),
+    };
+    try {
+      await putMoment(moment);
+    } catch (error) {
+      console.error('Could not post moment through tool', error);
+      return { result: '朋友圈没发出去。', notice: '' };
+    }
+    state.moments.unshift(moment);
+    return { result: '已经发了一条朋友圈。', notice: '它发了一条朋友圈' };
+  }
+  if (name === 'create_countdown') {
+    const title = typeof args.title === 'string' ? args.title.trim() : '';
+    const date = typeof args.date === 'string' ? args.date.trim() : '';
+    if (!title || !isDateOnly(date)) {
+      return { result: '倒计时的标题或日期不完整，没有记。', notice: '' };
+    }
+    const countdown = {
+      id: newId(),
+      title: title.slice(0, 100),
+      date,
+      createdBy: 'assistant',
+      pinned: args.pinned === true,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    try {
+      await putCountdown(countdown);
+    } catch (error) {
+      console.error('Could not add countdown through tool', error);
+      return { result: '倒计时没记上。', notice: '' };
+    }
+    state.countdowns.push(countdown);
+    return { result: `已经记下倒计时：${title}（${date}）。`, notice: '它记了一个倒计时' };
+  }
+  return { result: '没有这个动作。', notice: '' };
+}
+
+async function runAssistantActionCheck({ conversationId, assistantId, transcript }) {
+  if (!transcript || state.offline) return;
+  const apiKey = state.settings.apiKey.trim();
+  if (!apiKey || assistantActionChecks.has(assistantId)) return;
+  const conversation = state.conversations.find((item) => item.id === conversationId);
+  if (
+    !conversation ||
+    !conversation.messages.some(
+      (message) => message.id === assistantId && message.role === 'assistant',
+    )
+  ) {
+    return;
+  }
+  assistantActionChecks.add(assistantId);
+  try {
+    const today = localDateOnly();
+    const phoneContext = buildPhoneContext({
+      periods: state.periods,
+      countdowns: state.countdowns,
+      today,
+    });
+    const name = customName(state.settings.aiName);
+    const persona = typeof state.settings.persona === 'string' ? state.settings.persona.trim() : '';
+    const system = [
+      name ? `你的名字是 ${name}。` : '',
+      persona,
+      phoneContext,
+      buildActionCheckPrompt(today),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const actionMessages = [
+      { role: 'system', content: system },
+      { role: 'user', content: `最近的对话：\n\n${transcript}` },
+    ];
+    const tools = buildAssistantActionTools();
+    const notices = [];
+    let usedTools = false;
+    for (let round = 0; round < 3; round += 1) {
+      const liveConversation = state.conversations.find((item) => item.id === conversationId);
+      if (
+        !liveConversation ||
+        !liveConversation.messages.some(
+          (message) => message.id === assistantId && message.role === 'assistant',
+        )
+      ) {
+        break;
+      }
+      let result;
+      try {
+        result = await chatCompletion({
+          apiKey,
+          model: state.settings.model,
+          messages: actionMessages,
+          tools,
+          thinkingLevel: 'off',
+        });
+      } catch (error) {
+        console.warn('Assistant action check failed', error);
+        break;
+      }
+      if (!result.toolCalls.length) break;
+      const assistantTurn = {
+        role: 'assistant',
+        content: typeof result.message.content === 'string' ? result.message.content : null,
+        tool_calls: result.toolCalls,
+      };
+      if (typeof result.message.reasoning_content === 'string' && result.message.reasoning_content) {
+        assistantTurn.reasoning_content = result.message.reasoning_content;
+      }
+      actionMessages.push(assistantTurn);
+      for (const call of result.toolCalls) {
+        let args = null;
+        try {
+          args = JSON.parse(call.function.arguments || '{}');
+        } catch {
+          args = null;
+        }
+        const outcome =
+          args && typeof args === 'object'
+            ? await executeAssistantTool(call.function.name, args, conversation)
+            : { result: '工具参数看不懂，没有执行。', notice: '' };
+        actionMessages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          content: outcome.result,
+        });
+        if (outcome.notice) notices.push(outcome.notice);
+        usedTools = true;
+      }
+    }
+    if (!usedTools) return;
+    const liveConversation = state.conversations.find((item) => item.id === conversationId);
+    if (
+      !liveConversation ||
+      !liveConversation.messages.some(
+        (message) => message.id === assistantId && message.role === 'assistant',
+      )
+    ) {
+      return;
+    }
+    if (state.current && state.current.id === conversationId) refreshAnchorNotes();
+    if (notices.length) showToast([...new Set(notices)].join('；'));
+  } finally {
+    assistantActionChecks.delete(assistantId);
+  }
 }
 
 function maybeAutoSummarize(conversationId) {
@@ -3794,6 +4343,9 @@ function bindEvents() {
   });
   refs.btnAttach.addEventListener('click', () => pickChatAttachments('all'));
   refs.inputAttachments.addEventListener('change', handleAttachmentSelection);
+  if (refs.inputMomentImages) {
+    refs.inputMomentImages.addEventListener('change', handleMomentImageSelection);
+  }
   refs.btnSettings.addEventListener('click', () => openSettings());
   refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
@@ -3830,6 +4382,12 @@ function bindEvents() {
     if (refs.dialogConversations.open) refs.dialogConversations.close();
     startNewChat();
   });
+  if (refs.convSearch) {
+    refs.convSearch.addEventListener('input', () => {
+      state.chatSearchQuery = refs.convSearch.value;
+      renderChatSearchResults(state.chatSearchQuery);
+    });
+  }
 
   refs.btnToggleKey.addEventListener('click', handleKeyVisibility);
   refs.btnTestKey.addEventListener('click', handleTestConnection);
@@ -3871,7 +4429,13 @@ function bindEvents() {
   refs.btnConfirmOk.addEventListener('click', acceptConfirmDialog);
 
   refs.dialogConversations.addEventListener('close', () => {
-    // Nothing to flush here; kept for symmetry and future use.
+    state.chatSearchQuery = '';
+    if (refs.convSearch) refs.convSearch.value = '';
+    if (refs.convSearchResults) {
+      refs.convSearchResults.hidden = true;
+      refs.convSearchResults.replaceChildren();
+    }
+    if (refs.convList) refs.convList.hidden = false;
   });
   refs.dialogSettings.addEventListener('close', handleSettingsClosed);
   refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
