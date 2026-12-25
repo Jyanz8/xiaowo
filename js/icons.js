@@ -17,6 +17,19 @@ export const ICONS = {
     '<circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
   ),
   bookmark: wrap('<path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4.2L5.5 20.5v-16a1 1 0 0 1 1-1Z"/>'),
+  phone: wrap(
+    '<rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10 5.5h4"/><path d="M11 18.5h2"/>',
+  ),
+  moments: wrap(
+    '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="9.5" r="1.5"/><path d="M5 17l4.5-4 3 2.5 2.5-2 4 3.5"/>',
+  ),
+  calendar: wrap(
+    '<rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/>',
+  ),
+  hourglass: wrap(
+    '<path d="M6 3.5h12M6 20.5h12M7 3.5c0 4 5 5.5 5 8.5s-5 4.5-5 8.5M17 3.5c0 4-5 5.5-5 8.5s5 4.5 5 8.5"/>',
+  ),
+  back: wrap('<path d="M15 5l-7 7 7 7"/>'),
 };
 
 export function applyIcon(element, name) {

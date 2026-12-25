@@ -128,10 +128,12 @@ export function buildPromptMessages(conversation, settings, options = {}) {
   const name = (settings && settings.aiName ? settings.aiName : '').trim();
   const persona = (settings && settings.persona ? settings.persona : '').trim();
   const memoryText = typeof options.memoryText === 'string' ? options.memoryText.trim() : '';
+  const systemTail = typeof options.systemTail === 'string' ? options.systemTail.trim() : '';
   const systemParts = [];
   if (name) systemParts.push(`你的名字是 ${name}。`);
   if (persona) systemParts.push(persona);
   if (memoryText) systemParts.push(memoryText);
+  if (systemTail) systemParts.push(systemTail);
   const system = systemParts.join('\n\n');
 
   const history = [];

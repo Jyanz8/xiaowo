@@ -1639,3 +1639,565 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+/* ------------------------------------------------------------
+   Little phone
+   ------------------------------------------------------------ */
+
+.phone-inner {
+  background:
+    radial-gradient(120% 80% at 100% 0%, rgba(255, 248, 241, 0.92), transparent 58%),
+    linear-gradient(165deg, #f8ede4 0%, #f2dfd5 50%, #eed6cf 100%);
+}
+
+.phone-header {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 58px;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 8px;
+  border-bottom: 1px solid rgba(234, 223, 213, 0.6);
+  background: rgba(247, 241, 234, 0.5);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.phone-header .phone-title {
+  grid-column: 2;
+  grid-row: 1;
+  overflow: hidden;
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-header .phone-back {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.phone-header .text-btn {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
+  padding-right: 2px;
+}
+
+.phone-screen {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px calc(26px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(177, 107, 100, 0.28) transparent;
+}
+
+.phone-screen::-webkit-scrollbar {
+  width: 6px;
+}
+
+.phone-screen::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(177, 107, 100, 0.28);
+}
+
+@media (min-width: 900px) {
+  .phone-sheet {
+    width: min(430px, calc(100vw - 48px));
+    height: min(88vh, 820px);
+    height: min(88dvh, 820px);
+    border-radius: 34px;
+  }
+
+  .phone-inner {
+    border-radius: 34px;
+  }
+}
+
+.phone-home-top {
+  padding: 8px 2px 0;
+}
+
+.phone-home-date {
+  color: var(--muted);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+}
+
+.phone-home-title {
+  margin-top: 4px;
+  font-family: var(--font-serif);
+  font-size: 27px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.phone-app-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px 10px;
+  margin: 22px 0 28px;
+}
+
+.phone-app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.phone-app-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 66px;
+  height: 66px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 21px;
+  background: rgba(255, 252, 248, 0.9);
+  box-shadow: 0 10px 22px rgba(83, 45, 34, 0.12);
+  color: var(--rose-deep);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.phone-app-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+.phone-app:active .phone-app-icon {
+  transform: scale(0.96);
+  box-shadow: 0 5px 12px rgba(83, 45, 34, 0.12);
+}
+
+.phone-app-label {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.phone-home-cards-title {
+  margin: 0 2px 10px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+
+.desktop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 19px;
+  background: rgba(255, 252, 248, 0.88);
+  box-shadow: 0 10px 24px rgba(83, 45, 34, 0.09);
+  text-align: left;
+}
+
+.desktop-card-title {
+  font-weight: 650;
+}
+
+.desktop-card-date {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.phone-empty {
+  margin: 2px 0;
+  padding: 16px 14px;
+  border-radius: 14px;
+  background: rgba(255, 252, 248, 0.55);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.phone-search {
+  margin-bottom: 10px;
+  border-color: rgba(220, 203, 192, 0.7);
+  border-radius: 15px;
+  background: rgba(255, 252, 248, 0.78);
+}
+
+.phone-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  background: rgba(255, 252, 248, 0.55);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.phone-toggle {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--rose-deep);
+}
+
+.phone-composer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 19px;
+  background: rgba(255, 252, 248, 0.82);
+}
+
+.phone-moment-input {
+  min-height: 76px;
+  resize: vertical;
+  border-color: rgba(220, 203, 192, 0.7);
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.phone-post-btn {
+  align-self: flex-end;
+}
+
+.phone-moment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.phone-moment {
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 20px;
+  background: rgba(255, 252, 248, 0.92);
+  box-shadow: 0 10px 24px rgba(83, 45, 34, 0.08);
+}
+
+.phone-moment-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.phone-moment-author {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: var(--rose-soft);
+  color: var(--rose-deep);
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.phone-moment-time {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.phone-moment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.phone-comments {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.phone-comment {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.phone-comment-author {
+  flex: none;
+  color: var(--rose-deep);
+  font-weight: 650;
+}
+
+.phone-comment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.phone-comment-pending {
+  background: transparent;
+  padding-left: 0;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.phone-comment-form {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.phone-comment-input {
+  min-width: 0;
+  flex: 1;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.phone-comment-send {
+  flex: none;
+}
+
+.phone-calendar-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 2px 0 12px;
+}
+
+.phone-calendar-month {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.phone-calendar-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-align: center;
+}
+
+.phone-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.phone-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 42px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: rgba(255, 252, 248, 0.58);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.phone-day:hover {
+  background: rgba(255, 252, 248, 0.9);
+}
+
+.phone-day-blank {
+  background: transparent;
+  pointer-events: none;
+}
+
+.phone-day.is-period {
+  background: var(--rose-soft);
+  color: var(--rose-deep);
+  font-weight: 650;
+}
+
+.phone-day.is-period-open {
+  border: 1px dashed rgba(177, 107, 100, 0.45);
+}
+
+.phone-day.is-selected {
+  box-shadow: inset 0 0 0 2px var(--rose);
+}
+
+.phone-day.is-today .phone-day-number {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.phone-day-dot {
+  display: inline-block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.phone-calendar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 10px 2px 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.phone-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.phone-legend-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--rose-soft);
+}
+
+.phone-calendar-panel {
+  margin-top: 4px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 20px;
+  background: rgba(255, 252, 248, 0.82);
+}
+
+.phone-calendar-selected {
+  margin-bottom: 10px;
+  font-family: var(--font-serif);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.phone-calendar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.phone-calendar-events {
+  margin-top: 12px;
+}
+
+.phone-calendar-events-title {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+}
+
+.phone-calendar-event {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 11px;
+  border: none;
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.phone-calendar-event-days {
+  flex: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.phone-countdown-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 20px;
+  background: rgba(255, 252, 248, 0.82);
+}
+
+.phone-countdown-form .text-input {
+  border-color: rgba(220, 203, 192, 0.7);
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.phone-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.phone-check-row input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--rose-deep);
+}
+
+.phone-countdown-form > .primary-btn {
+  align-self: flex-end;
+}
+
+.phone-countdown-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phone-countdown {
+  padding: 13px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  border-radius: 18px;
+  background: rgba(255, 252, 248, 0.9);
+  box-shadow: 0 8px 20px rgba(83, 45, 34, 0.07);
+}
+
+.phone-countdown-title {
+  font-weight: 650;
+}
+
+.phone-countdown-meta {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.phone-countdown-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 9px;
+}

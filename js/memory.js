@@ -166,6 +166,10 @@ function conversationLabel(title) {
 
 function formatRetrievedLine(item) {
   const title = conversationLabel(item.conversationTitle);
+  if (item.type === 'moment') {
+    const date = memoryDate(item.createdAt);
+    return `- [${date}] 朋友圈 · ${roleLabel(item.author)}：${buildSnippet(item.content, item.matchedTokens, 420)}`;
+  }
   if (item.type === 'anchor') {
     const date = memoryDate(item.createdAt);
     return `- [${date}] 你钉住的原话（${roleLabel(item.role)}）：“${item.content}”`;
@@ -188,6 +192,7 @@ export function retrieveRelevantMemories({
   summaries = [],
   anchors = [],
   notes = [],
+  moments = [],
   queryText = '',
   excludeMessageIds = new Set(),
   excludeSummaryIds = new Set(),
@@ -261,6 +266,23 @@ export function retrieveRelevantMemories({
     });
   }
 
+  for (const moment of moments) {
+    if (!moment || !moment.id || !moment.text) continue;
+    const comments = Array.isArray(moment.comments) ? moment.comments : [];
+    const commentText = comments
+      .map((comment) => `${roleLabel(comment.author)}：${comment.text}`)
+      .join('；');
+    const content = commentText ? `${moment.text} / 留言：${commentText}` : moment.text;
+    docs.push({
+      type: 'moment',
+      tokens: tokenizeSearch(content),
+      content,
+      author: moment.author === 'assistant' ? 'assistant' : 'user',
+      createdAt: moment.createdAt || '',
+      momentId: moment.id,
+    });
+  }
+
   if (!docs.length) return [];
   const docCount = docs.length;
   const documentFrequency = new Map(queryTokenList.map((token) => [token, 0]));
@@ -308,6 +330,8 @@ export function retrieveRelevantMemories({
       anchorId: candidate.anchorId,
       noteId: candidate.noteId,
       kind: candidate.kind,
+      momentId: candidate.momentId,
+      author: candidate.author,
     });
     usedChars += line.length;
   }
@@ -352,6 +376,7 @@ export function buildMemoryContext({
   anchors = [],
   notes = [],
   summaries = [],
+  moments = [],
   excludedMessageIds = new Set(),
   excludedSummaryIds = new Set(),
 } = {}) {
@@ -431,6 +456,7 @@ export function buildMemoryContext({
     summaries,
     anchors: anchors.filter((anchor) => anchor && anchor.text && !includedAnchorIds.has(anchor.id)),
     notes: approvedNotes.filter((note) => !includedNoteIds.has(note.id)),
+    moments,
     queryText,
     excludeMessageIds: excludedMessageIds,
     excludeSummaryIds: includedSummaryIds,

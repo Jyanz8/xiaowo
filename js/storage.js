@@ -13,15 +13,26 @@ import {
   THINKING_LEVELS,
   DEFAULT_THINKING_LEVEL,
 } from './config.js';
-import { isValidIsoDate, newId, nowIso } from './util.js';
+import { isDateOnly, isValidIsoDate, newId, nowIso } from './util.js';
 
 const DB_NAME = 'xiaowo';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const CONVERSATION_STORE = 'conversations';
 const ANCHOR_STORE = 'anchors';
 const NOTE_STORE = 'notes';
 const SUMMARY_STORE = 'summaries';
-const ALL_STORES = [CONVERSATION_STORE, ANCHOR_STORE, NOTE_STORE, SUMMARY_STORE];
+const MOMENT_STORE = 'moments';
+const PERIOD_STORE = 'periods';
+const COUNTDOWN_STORE = 'countdowns';
+const ALL_STORES = [
+  CONVERSATION_STORE,
+  ANCHOR_STORE,
+  NOTE_STORE,
+  SUMMARY_STORE,
+  MOMENT_STORE,
+  PERIOD_STORE,
+  COUNTDOWN_STORE,
+];
 
 let dbPromise = null;
 
@@ -154,6 +165,42 @@ export async function removeSummary(id) {
   return deleteFromStore(SUMMARY_STORE, id);
 }
 
+export async function getAllMoments() {
+  return getAllFromStore(MOMENT_STORE);
+}
+
+export async function putMoment(moment) {
+  return putIntoStore(MOMENT_STORE, moment);
+}
+
+export async function removeMoment(id) {
+  return deleteFromStore(MOMENT_STORE, id);
+}
+
+export async function getAllPeriods() {
+  return getAllFromStore(PERIOD_STORE);
+}
+
+export async function putPeriod(period) {
+  return putIntoStore(PERIOD_STORE, period);
+}
+
+export async function removePeriod(id) {
+  return deleteFromStore(PERIOD_STORE, id);
+}
+
+export async function getAllCountdowns() {
+  return getAllFromStore(COUNTDOWN_STORE);
+}
+
+export async function putCountdown(countdown) {
+  return putIntoStore(COUNTDOWN_STORE, countdown);
+}
+
+export async function removeCountdown(id) {
+  return deleteFromStore(COUNTDOWN_STORE, id);
+}
+
 export async function replaceAllMemory({ anchors = [], notes = [], summaries = [] } = {}) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
@@ -177,12 +224,19 @@ export async function replaceAllData({
   conversations = [],
   replaceMemory = false,
   memory = {},
+  replacePhone = false,
+  phone = {},
 } = {}) {
   const db = await openDatabase();
   const anchors = Array.isArray(memory.anchors) ? memory.anchors : [];
   const notes = Array.isArray(memory.notes) ? memory.notes : [];
   const summaries = Array.isArray(memory.summaries) ? memory.summaries : [];
-  const stores = replaceMemory ? ALL_STORES : [CONVERSATION_STORE];
+  const moments = Array.isArray(phone.moments) ? phone.moments : [];
+  const periods = Array.isArray(phone.periods) ? phone.periods : [];
+  const countdowns = Array.isArray(phone.countdowns) ? phone.countdowns : [];
+  const stores = [CONVERSATION_STORE];
+  if (replaceMemory) stores.push(ANCHOR_STORE, NOTE_STORE, SUMMARY_STORE);
+  if (replacePhone) stores.push(MOMENT_STORE, PERIOD_STORE, COUNTDOWN_STORE);
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(stores, 'readwrite');
     const conversationStore = transaction.objectStore(CONVERSATION_STORE);
@@ -198,6 +252,17 @@ export async function replaceAllData({
       const summaryStore = transaction.objectStore(SUMMARY_STORE);
       summaryStore.clear();
       for (const summary of summaries) summaryStore.put(summary);
+    }
+    if (replacePhone) {
+      const momentStore = transaction.objectStore(MOMENT_STORE);
+      momentStore.clear();
+      for (const moment of moments) momentStore.put(moment);
+      const periodStore = transaction.objectStore(PERIOD_STORE);
+      periodStore.clear();
+      for (const period of periods) periodStore.put(period);
+      const countdownStore = transaction.objectStore(COUNTDOWN_STORE);
+      countdownStore.clear();
+      for (const countdown of countdowns) countdownStore.put(countdown);
     }
     transaction.oncomplete = () => resolve();
     transaction.onerror = () => reject(transaction.error || new Error('导入数据失败。'));
@@ -248,6 +313,7 @@ function normalizeSettings(input = {}) {
     persona: typeof source.persona === 'string' ? source.persona.slice(0, MAX_PERSONA_CHARS) : '',
     memoryDoc: typeof source.memoryDoc === 'string' ? source.memoryDoc.slice(0, MEMORY_DOC_MAX_CHARS) : '',
     autoMemory: source.autoMemory !== false,
+    momentAutoReply: source.momentAutoReply !== false,
     thinkingLevel: isKnownThinkingLevel(source.thinkingLevel)
       ? source.thinkingLevel
       : DEFAULT_THINKING_LEVEL,
@@ -450,6 +516,67 @@ function normalizeSummary(raw) {
   };
 }
 
+function normalizeComment(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+    author: raw.author === 'assistant' ? 'assistant' : 'user',
+    text: limitText(text, 1200),
+    createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
+  };
+}
+
+function normalizeMoment(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return null;
+  const comments = Array.isArray(raw.comments)
+    ? raw.comments.map(normalizeComment).filter(Boolean)
+    : [];
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+    author: raw.author === 'assistant' ? 'assistant' : 'user',
+    text: text.slice(0, 4000),
+    comments,
+    awaitingAutoReply: raw.awaitingAutoReply === true,
+    chatInjectedAt: isValidIsoDate(raw.chatInjectedAt) ? raw.chatInjectedAt : '',
+    createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
+  };
+}
+
+function normalizePeriod(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const startDate = typeof raw.startDate === 'string' ? raw.startDate : '';
+  if (!isDateOnly(startDate)) return null;
+  let endDate = typeof raw.endDate === 'string' ? raw.endDate : '';
+  if (endDate && (!isDateOnly(endDate) || endDate < startDate)) endDate = '';
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+    startDate,
+    endDate,
+    createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
+    updatedAt: isValidIsoDate(raw.updatedAt) ? raw.updatedAt : nowIso(),
+  };
+}
+
+function normalizeCountdown(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const date = typeof raw.date === 'string' ? raw.date : '';
+  if (!title || !isDateOnly(date)) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
+    title: limitText(title, 120),
+    date,
+    createdBy: raw.createdBy === 'assistant' ? 'assistant' : 'user',
+    pinned: raw.pinned === true,
+    createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),
+    updatedAt: isValidIsoDate(raw.updatedAt) ? raw.updatedAt : nowIso(),
+  };
+}
+
 function normalizeList(list, normalizer) {
   const seen = new Set();
   const output = [];
@@ -464,7 +591,7 @@ function normalizeList(list, normalizer) {
   return output;
 }
 
-export function createBackup(conversations, settings, memory = {}) {
+export function createBackup(conversations, settings, memory = {}, phone = {}) {
   const normalized = normalizeSettings(settings);
   return {
     app: APP_ID,
@@ -474,12 +601,16 @@ export function createBackup(conversations, settings, memory = {}) {
     anchors: Array.isArray(memory.anchors) ? memory.anchors : [],
     notes: Array.isArray(memory.notes) ? memory.notes : [],
     summaries: Array.isArray(memory.summaries) ? memory.summaries : [],
+    moments: Array.isArray(phone.moments) ? phone.moments : [],
+    periods: Array.isArray(phone.periods) ? phone.periods : [],
+    countdowns: Array.isArray(phone.countdowns) ? phone.countdowns : [],
     settings: {
       model: normalized.model,
       aiName: normalized.aiName,
       persona: normalized.persona,
       memoryDoc: normalized.memoryDoc,
       autoMemory: normalized.autoMemory,
+      momentAutoReply: normalized.momentAutoReply,
       thinkingLevel: normalized.thinkingLevel,
     },
   };
@@ -512,6 +643,13 @@ export function parseBackup(text) {
     anchors: hasMemoryData ? normalizeList(data.anchors, normalizeAnchor) : [],
     notes: hasMemoryData ? normalizeList(data.notes, normalizeNote) : [],
     summaries: hasMemoryData ? normalizeList(data.summaries, normalizeSummary) : [],
+  };
+  const hasPhoneData =
+    Array.isArray(data.moments) || Array.isArray(data.periods) || Array.isArray(data.countdowns);
+  const phone = {
+    moments: hasPhoneData ? normalizeList(data.moments, normalizeMoment) : [],
+    periods: hasPhoneData ? normalizeList(data.periods, normalizePeriod) : [],
+    countdowns: hasPhoneData ? normalizeList(data.countdowns, normalizeCountdown) : [],
   };
 
   // If a backup carries summaries but no explicit watermark, make sure the
@@ -548,10 +686,13 @@ export function parseBackup(text) {
       settings.memoryDoc = data.settings.memoryDoc.slice(0, MEMORY_DOC_MAX_CHARS);
     }
     if (typeof data.settings.autoMemory === 'boolean') settings.autoMemory = data.settings.autoMemory;
+    if (typeof data.settings.momentAutoReply === 'boolean') {
+      settings.momentAutoReply = data.settings.momentAutoReply;
+    }
     if (isKnownThinkingLevel(data.settings.thinkingLevel)) {
       settings.thinkingLevel = data.settings.thinkingLevel;
     }
   }
 
-  return { conversations, settings, memory, hasMemoryData };
+  return { conversations, settings, memory, phone, hasMemoryData, hasPhoneData };
 }

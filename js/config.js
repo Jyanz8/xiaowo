@@ -1,5 +1,5 @@
 export const APP_NAME = '小窝';
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.3.0';
 
 export const DEFAULT_MODEL = 'deepseek-flash';
 export const AI_DISPLAY_FALLBACK = 'DeepSeek';
@@ -42,11 +42,15 @@ export const MEMORY_RETRIEVAL_MAX_ITEMS = 5;
 export const MEMORY_DIGEST_MAX_FACTS = 4;
 export const MAX_INPUT_CHARS = 12000;
 
+// A latest moment is offered to the next chat turn only while it is this
+// fresh; it is also marked after one successful delivery.
+export const MOMENT_FRESH_MS = 24 * 60 * 60 * 1000;
+
 export const SETTINGS_KEY = 'xiaowo:settings:v1';
 export const ACTIVE_CONVERSATION_KEY = 'xiaowo:activeConversation';
 export const LAST_EXPORT_KEY = 'xiaowo:lastExportAt';
 
 export const APP_ID = 'xiaowo';
 export const SETTINGS_VERSION = 2;
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 export const MAX_IMPORT_BYTES = 20 * 1024 * 1024;

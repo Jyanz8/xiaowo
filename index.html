@@ -33,6 +33,9 @@
         </div>
         <div class="topbar-actions">
           <button class="icon-btn" id="btn-new-chat" type="button" aria-label="新对话"></button>
+          <button class="icon-btn" id="btn-phone" type="button" aria-label="小手机">
+            <span class="icon-slot" id="btn-phone-icon"></span>
+          </button>
           <button class="icon-btn" id="btn-memory" type="button" aria-label="记忆">
             <span class="icon-slot" id="btn-memory-icon"></span>
             <span class="icon-badge" id="memory-badge" hidden></span>
@@ -343,6 +346,17 @@
           <p class="field-help" id="edit-text-help" hidden></p>
           <button class="primary-btn" id="btn-edit-text-save" type="button">保存</button>
         </div>
+      </div>
+    </dialog>
+
+    <dialog class="sheet phone-sheet" id="dialog-phone" aria-labelledby="phone-title">
+      <div class="sheet-inner phone-inner">
+        <header class="phone-header">
+          <button class="icon-btn phone-back" id="btn-phone-back" type="button" aria-label="返回小手机"></button>
+          <h2 class="phone-title" id="phone-title">小手机</h2>
+          <button class="text-btn" type="button" data-close-dialog>关闭</button>
+        </header>
+        <div class="phone-screen" id="phone-screen"></div>
       </div>
     </dialog>
 

@@ -11,7 +11,10 @@ import {
   createBackup,
   getAllAnchors,
   getAllConversations,
+  getAllCountdowns,
+  getAllMoments,
   getAllNotes,
+  getAllPeriods,
   getAllSummaries,
   getActiveConversationId,
   getLastExportAt,
@@ -19,11 +22,17 @@ import {
   parseBackup,
   putAnchor,
   putConversation,
+  putCountdown,
+  putMoment,
   putNote,
+  putPeriod,
   putSummary,
   removeAnchor,
+  removeCountdown,
   removeConversation,
+  removeMoment,
   removeNote,
+  removePeriod,
   removeSummary,
   replaceAllData,
   requestPersistentStorage,
@@ -41,6 +50,14 @@ import {
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
 import {
+  buildActionPrompt,
+  buildPhoneContext,
+  findQuoteSource,
+  parseAssistantActions,
+  selectLatestMomentForChat,
+  visibleStreamingContent,
+} from './phone.js';
+import {
   buildMemoryContext,
   getSummaryThrough,
   getUnsummarizedMessages,
@@ -53,12 +70,16 @@ import {
   collapseWhitespace,
   customName,
   displayName,
+  daysUntilDate,
   fileDateStamp,
   formatDateOnly,
   formatFullTime,
   formatRelativeTime,
+  isDateOnly,
+  localDateOnly,
   newId,
   nowIso,
+  parseLocalDateOnly,
   titleFromText,
 } from './util.js';
 
@@ -70,6 +91,8 @@ const refs = {
   btnMemory: $('#btn-memory'),
   btnMemoryIcon: $('#btn-memory-icon'),
   memoryBadge: $('#memory-badge'),
+  btnPhone: $('#btn-phone'),
+  btnPhoneIcon: $('#btn-phone-icon'),
   btnSettings: $('#btn-settings'),
   headerTitle: $('#header-title'),
   headerSub: $('#header-sub'),
@@ -142,6 +165,10 @@ const refs = {
   sourceKicker: $('#source-kicker'),
   sourceTitle: $('#source-title'),
   sourceList: $('#source-list'),
+  dialogPhone: $('#dialog-phone'),
+  phoneScreen: $('#phone-screen'),
+  phoneTitle: $('#phone-title'),
+  btnPhoneBack: $('#btn-phone-back'),
   toast: $('#toast'),
 };
 
@@ -151,6 +178,9 @@ const state = {
   anchors: [],
   notes: [],
   summaries: [],
+  moments: [],
+  periods: [],
+  countdowns: [],
   current: null,
   currentPersisted: false,
   streaming: null,
@@ -164,6 +194,16 @@ const state = {
   memoryGeneration: 0,
   memoryJobActive: false,
   memoryJobConversationId: null,
+  phoneView: 'home',
+  phoneCalendarYear: new Date().getFullYear(),
+  phoneCalendarMonth: new Date().getMonth(),
+  phoneCalendarSelected: localDateOnly(),
+  momentSearch: '',
+  phoneGeneration: 0,
+  phoneCountdownDraftDate: '',
+  phoneCountdownDraftTitle: '',
+  phoneCountdownDraftPinned: false,
+  momentCommentDrafts: {},
 };
 
 let toastTimer = null;
@@ -172,6 +212,8 @@ let memoryDocSaveTimer = null;
 let confirmResolver = null;
 let renameResolver = null;
 let editTextResolver = null;
+const momentReplyJobs = new Set();
+let momentReplyRunning = false;
 
 function sortConversations() {
   state.conversations.sort((a, b) => {
@@ -530,6 +572,7 @@ function updateOfflineUI() {
 function updateOnlineState() {
   state.offline = !navigator.onLine;
   updateOfflineUI();
+  if (!state.offline) window.setTimeout(() => resumePendingMomentReplies(), 0);
 }
 
 function autoGrowInput() {
@@ -691,6 +734,7 @@ function handleSettingsClosed() {
     updateComposer();
   }
   if (state.installPrompt) renderInstallSection();
+  window.setTimeout(() => resumePendingMomentReplies(), 0);
 }
 
 function getPendingNoteCount() {
@@ -1254,6 +1298,857 @@ function flushMemoryDocSave() {
   }
 }
 
+function makeNode(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function phoneEmpty(text) {
+  return makeNode('div', 'phone-empty', text);
+}
+
+const PHONE_APPS = [
+  { id: 'moments', label: '朋友圈', icon: 'moments' },
+  { id: 'calendar', label: '日历', icon: 'calendar' },
+  { id: 'countdowns', label: '倒计时', icon: 'hourglass' },
+];
+
+function openPhone() {
+  if (!refs.dialogPhone) return;
+  if (!refs.dialogPhone.open) {
+    state.phoneView = 'home';
+    refs.dialogPhone.showModal();
+  }
+  renderPhone();
+}
+
+function renderPhone() {
+  if (!refs.dialogPhone || !refs.dialogPhone.open) return;
+  const titles = {
+    home: '小手机',
+    moments: '朋友圈',
+    calendar: '日历',
+    countdowns: '倒计时',
+  };
+  if (!titles[state.phoneView]) state.phoneView = 'home';
+  refs.phoneTitle.textContent = titles[state.phoneView];
+  refs.btnPhoneBack.hidden = state.phoneView === 'home';
+  refs.phoneScreen.replaceChildren();
+  if (state.phoneView === 'moments') {
+    renderMomentsView();
+  } else if (state.phoneView === 'calendar') {
+    renderCalendarView();
+  } else if (state.phoneView === 'countdowns') {
+    renderCountdownsView();
+  } else {
+    renderPhoneHome();
+  }
+  refs.phoneScreen.scrollTop = 0;
+}
+
+function formatPhoneDate(value) {
+  const date = parseLocalDateOnly(value);
+  if (!date) return value;
+  const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
+  return `${date.getMonth() + 1}月${date.getDate()}日 · 星期${weekdays[date.getDay()]}`;
+}
+
+function countdownDaysLabel(value) {
+  const days = daysUntilDate(value);
+  if (days === null) return '';
+  if (days === 0) return '今天';
+  if (days > 0) return `还有 ${days} 天`;
+  return `已经过了 ${Math.abs(days)} 天`;
+}
+
+function compareCountdownsForDisplay(left, right) {
+  const today = localDateOnly();
+  const leftUpcoming = left.date >= today;
+  const rightUpcoming = right.date >= today;
+  if (leftUpcoming !== rightUpcoming) return leftUpcoming ? -1 : 1;
+  if (leftUpcoming) return String(left.date).localeCompare(String(right.date));
+  return String(right.date).localeCompare(String(left.date));
+}
+
+function renderPhoneHome() {
+  const screen = refs.phoneScreen;
+  const home = makeNode('div', 'phone-home');
+  const now = new Date();
+  const weekdays = ['日', '一', '二', '三', '四', '五', '六'];
+  const top = makeNode('div', 'phone-home-top');
+  top.append(
+    makeNode('div', 'phone-home-date', `${now.getMonth() + 1}月${now.getDate()}日 · 星期${weekdays[now.getDay()]}`),
+    makeNode('h1', 'phone-home-title', '今天的小手机'),
+  );
+  home.append(top);
+
+  const grid = makeNode('div', 'phone-app-grid');
+  for (const app of PHONE_APPS) {
+    const button = makeNode('button', 'phone-app');
+    button.type = 'button';
+    button.dataset.phoneApp = app.id;
+    const icon = makeNode('span', 'phone-app-icon');
+    applyIcon(icon, app.icon);
+    button.append(icon, makeNode('span', 'phone-app-label', app.label));
+    button.addEventListener('click', () => {
+      if (app.id === 'moments') state.momentSearch = '';
+      if (app.id === 'calendar') {
+        const selected = parseLocalDateOnly(state.phoneCalendarSelected);
+        if (!selected) state.phoneCalendarSelected = localDateOnly();
+        const chosen = parseLocalDateOnly(state.phoneCalendarSelected);
+        if (chosen) {
+          state.phoneCalendarYear = chosen.getFullYear();
+          state.phoneCalendarMonth = chosen.getMonth();
+        }
+      }
+      if (app.id === 'countdowns') {
+        state.phoneCountdownDraftTitle = '';
+        state.phoneCountdownDraftPinned = false;
+        state.phoneCountdownDraftDate = localDateOnly();
+      }
+      state.phoneView = app.id;
+      renderPhone();
+    });
+    grid.append(button);
+  }
+  home.append(grid);
+
+  const pinned = [...state.countdowns]
+    .filter((item) => item && item.pinned)
+    .sort(compareCountdownsForDisplay)
+    .slice(0, 3);
+  const cardSection = makeNode('div', 'phone-home-cards');
+  cardSection.append(makeNode('div', 'phone-home-cards-title', '桌面卡片'));
+  if (!pinned.length) {
+    cardSection.append(phoneEmpty('把重要的倒计时钉到桌面，它会出现在这里。'));
+  } else {
+    for (const item of pinned) {
+      const card = makeNode('button', 'desktop-card');
+      card.type = 'button';
+      card.append(
+        makeNode('div', 'desktop-card-title', item.title),
+        makeNode('div', 'desktop-card-date', `${item.date} · ${countdownDaysLabel(item.date)}`),
+      );
+      card.addEventListener('click', () => {
+        state.phoneView = 'countdowns';
+        renderPhone();
+      });
+      cardSection.append(card);
+    }
+  }
+  home.append(cardSection);
+  screen.append(home);
+}
+
+function momentMatchesSearch(moment, query) {
+  if (!query) return true;
+  const needle = query.toLowerCase();
+  const text = [moment.text, ...(moment.comments || []).map((comment) => comment.text)]
+    .join(' ')
+    .toLowerCase();
+  return text.includes(needle);
+}
+
+function renderMomentsView() {
+  const screen = refs.phoneScreen;
+  const search = makeNode('input', 'text-input phone-search');
+  search.id = 'phone-moment-search';
+  search.type = 'search';
+  search.placeholder = '搜朋友圈…';
+  search.value = state.momentSearch;
+  search.setAttribute('aria-label', '搜索朋友圈');
+  search.addEventListener('input', () => {
+    state.momentSearch = search.value;
+    renderMomentList();
+  });
+  screen.append(search);
+
+  const toggleRow = makeNode('label', 'phone-toggle-row');
+  toggleRow.append(makeNode('span', '', '我发朋友圈后，它自动留言'));
+  const toggle = makeNode('input', 'phone-toggle');
+  toggle.id = 'phone-moment-auto-reply';
+  toggle.type = 'checkbox';
+  toggle.checked = state.settings.momentAutoReply !== false;
+  toggle.setAttribute('aria-label', '我发朋友圈后它自动留言');
+  toggle.addEventListener('change', () => {
+    state.settings.momentAutoReply = toggle.checked;
+    saveSettings(state.settings);
+    if (toggle.checked) resumePendingMomentReplies();
+  });
+  toggleRow.append(toggle);
+  screen.append(toggleRow);
+
+  const composer = makeNode('div', 'phone-composer');
+  const textarea = makeNode('textarea', 'text-input phone-moment-input');
+  textarea.id = 'phone-moment-input';
+  textarea.rows = 3;
+  textarea.maxLength = 2000;
+  textarea.placeholder = '此刻想说什么…';
+  textarea.setAttribute('aria-label', '写一条朋友圈');
+  const postButton = makeNode('button', 'primary-btn phone-post-btn', '发一条');
+  postButton.id = 'phone-post-btn';
+  postButton.type = 'button';
+  postButton.addEventListener('click', () => {
+    const text = textarea.value.trim();
+    if (!text) {
+      showToast('写点什么再发');
+      return;
+    }
+    textarea.value = '';
+    postUserMoment(text);
+  });
+  composer.append(textarea, postButton);
+  screen.append(composer);
+
+  const list = makeNode('div', 'phone-moment-list');
+  list.id = 'phone-moment-list';
+  screen.append(list);
+  renderMomentList();
+}
+
+function renderMomentList() {
+  if (!refs.dialogPhone.open || state.phoneView !== 'moments') return;
+  const list = document.getElementById('phone-moment-list');
+  if (!list) return;
+  const query = state.momentSearch.trim();
+  const moments = [...state.moments]
+    .filter((moment) => momentMatchesSearch(moment, query))
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  list.replaceChildren();
+  if (!moments.length) {
+    list.append(phoneEmpty(query ? '没有找到相关的朋友圈。' : '还没有朋友圈。发一条，或者等它自己冒个泡。'));
+    return;
+  }
+  for (const moment of moments) {
+    list.append(buildMomentCard(moment));
+  }
+}
+
+function buildMomentCard(moment) {
+  const card = makeNode('article', 'phone-moment');
+  card.dataset.momentId = moment.id;
+  const head = makeNode('div', 'phone-moment-head');
+  head.append(
+    makeNode('span', 'phone-moment-author', moment.author === 'assistant' ? '它' : '你'),
+    makeNode('span', 'phone-moment-time', formatRelativeTime(moment.createdAt)),
+  );
+  card.append(head, makeNode('div', 'phone-moment-text', moment.text));
+
+  const comments = makeNode('div', 'phone-comments');
+  for (const comment of moment.comments || []) {
+    const row = makeNode('div', 'phone-comment');
+    row.append(
+      makeNode('span', 'phone-comment-author', comment.author === 'assistant' ? '它' : '你'),
+      makeNode('span', 'phone-comment-text', comment.text),
+    );
+    comments.append(row);
+  }
+  if (moment.awaitingAutoReply) {
+    comments.append(makeNode('div', 'phone-comment phone-comment-pending', '它正在想怎么留言…'));
+  }
+  card.append(comments);
+
+  const form = makeNode('div', 'phone-comment-form');
+  const input = makeNode('input', 'text-input phone-comment-input');
+  input.type = 'text';
+  input.maxLength = 1000;
+  input.placeholder = '留句话…';
+  input.setAttribute('aria-label', '留言');
+  input.value = state.momentCommentDrafts[moment.id] || '';
+  input.addEventListener('input', () => {
+    state.momentCommentDrafts[moment.id] = input.value;
+  });
+  const send = makeNode('button', 'small-btn phone-comment-send', '留言');
+  send.type = 'button';
+  send.addEventListener('click', () => {
+    const text = input.value.trim();
+    if (!text) return;
+    addMomentComment(moment.id, text);
+  });
+  form.append(input, send);
+  card.append(form);
+  return card;
+}
+
+async function postUserMoment(text) {
+  const moment = {
+    id: newId(),
+    author: 'user',
+    text: text.slice(0, 2000),
+    comments: [],
+    awaitingAutoReply: state.settings.momentAutoReply !== false,
+    chatInjectedAt: '',
+    createdAt: nowIso(),
+  };
+  try {
+    await putMoment(moment);
+  } catch (error) {
+    console.error('Could not post moment', error);
+    showToast('没发出去，稍后再试');
+    return;
+  }
+  state.moments.unshift(moment);
+  renderMomentList();
+  if (moment.awaitingAutoReply) queueMomentReply(moment.id);
+}
+
+async function addMomentComment(momentId, text) {
+  const moment = state.moments.find((item) => item.id === momentId);
+  if (!moment) return;
+  const comment = {
+    id: newId(),
+    author: 'user',
+    text: text.trim().slice(0, 1200),
+    createdAt: nowIso(),
+  };
+  if (!comment.text) return;
+  moment.comments = moment.comments || [];
+  moment.comments.push(comment);
+  try {
+    await putMoment(moment);
+  } catch (error) {
+    console.error('Could not save moment comment', error);
+    showToast('留言没存上，稍后再试');
+    return;
+  }
+  delete state.momentCommentDrafts[momentId];
+  renderMomentList();
+}
+
+function isTypingInPhone() {
+  const active = document.activeElement;
+  return Boolean(
+    active &&
+      refs.dialogPhone.contains(active) &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'),
+  );
+}
+
+function queueMomentReply(momentId) {
+  if (!state.settings.momentAutoReply) return;
+  momentReplyJobs.add(momentId);
+  runMomentReplyQueue();
+}
+
+function resumePendingMomentReplies() {
+  if (!state.settings.momentAutoReply) return;
+  if (!state.settings.apiKey.trim() || state.offline) return;
+  for (const moment of state.moments) {
+    if (moment.awaitingAutoReply) momentReplyJobs.add(moment.id);
+  }
+  runMomentReplyQueue();
+}
+
+async function runMomentReplyQueue() {
+  if (momentReplyRunning) return;
+  momentReplyRunning = true;
+  try {
+    while (momentReplyJobs.size) {
+      if (!state.settings.momentAutoReply) break;
+      if (state.offline || !state.settings.apiKey.trim()) break;
+      const momentId = momentReplyJobs.values().next().value;
+      momentReplyJobs.delete(momentId);
+      const moment = state.moments.find((item) => item.id === momentId);
+      if (!moment || !moment.awaitingAutoReply) continue;
+      const generation = state.phoneGeneration;
+      try {
+        await generateMomentReply(moment, generation);
+      } catch (error) {
+        console.warn('Could not generate a moment reply', error);
+        break;
+      }
+    }
+  } finally {
+    momentReplyRunning = false;
+  }
+}
+
+async function generateMomentReply(moment, generation) {
+  const apiKey = state.settings.apiKey.trim();
+  if (!apiKey || state.offline) throw new Error('No connection or key');
+  const pseudoConversation = {
+    id: `moment-${moment.id}`,
+    title: '朋友圈',
+    messages: [
+      {
+        id: `moment-message-${moment.id}`,
+        role: 'user',
+        content: `对方发了一条朋友圈：\n\n${moment.text}`,
+        createdAt: moment.createdAt,
+      },
+    ],
+  };
+  const memoryContext = buildMemoryContext({
+    currentConversation: pseudoConversation,
+    settings: state.settings,
+    conversations: state.conversations,
+    anchors: state.anchors,
+    notes: state.notes,
+    summaries: state.summaries,
+    moments: state.moments.filter((item) => item.id !== moment.id),
+    excludedMessageIds: new Set([pseudoConversation.messages[0].id]),
+  });
+  const phoneContext = buildPhoneContext({
+    periods: state.periods,
+    countdowns: state.countdowns,
+    today: localDateOnly(),
+  });
+  const commentMemory = [memoryContext, phoneContext].filter(Boolean).join('\n\n');
+  const promptMessages = buildPromptMessages(pseudoConversation, state.settings, {
+    memoryText: commentMemory,
+    messages: pseudoConversation.messages,
+    systemTail:
+      '你正在看对方刚发的朋友圈。请只写一句自然、简短的留言正文，不要解释，不要用“留言：”开头，也不要加动作块。',
+  });
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 120000);
+  let result;
+  try {
+    result = await streamChat({
+      apiKey,
+      model: state.settings.model,
+      messages: promptMessages,
+      signal: controller.signal,
+      thinkingLevel: state.settings.thinkingLevel,
+    });
+  } finally {
+    window.clearTimeout(timeout);
+  }
+  if (generation !== state.phoneGeneration) return;
+  const text = parseAssistantActions(result.content).cleanContent.trim();
+  if (!text) throw new Error('Empty moment reply');
+  const currentMoment = state.moments.find((item) => item.id === moment.id);
+  if (!currentMoment) return;
+  currentMoment.comments = currentMoment.comments || [];
+  currentMoment.comments.push({
+    id: newId(),
+    author: 'assistant',
+    text: text.slice(0, 1200),
+    createdAt: nowIso(),
+  });
+  currentMoment.awaitingAutoReply = false;
+  try {
+    await putMoment(currentMoment);
+  } catch (error) {
+    console.error('Could not save automatic moment comment', error);
+    return;
+  }
+  if (
+    refs.dialogPhone.open &&
+    state.phoneView === 'moments' &&
+    !isTypingInPhone()
+  ) {
+    renderMomentList();
+  } else {
+    showToast('它在朋友圈给你留言了');
+  }
+}
+
+function getOpenPeriod() {
+  return (
+    [...state.periods]
+      .filter((period) => period && period.startDate && !period.endDate)
+      .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))[0] || null
+  );
+}
+
+function periodForDate(value, today = localDateOnly()) {
+  return (
+    [...state.periods]
+      .filter((period) => {
+        if (!period || !period.startDate) return false;
+        const end = period.endDate || (period.startDate <= today ? today : period.startDate);
+        return value >= period.startDate && value <= end;
+      })
+      .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))[0] || null
+  );
+}
+
+function moveCalendarMonth(delta) {
+  const target = new Date(state.phoneCalendarYear, state.phoneCalendarMonth + delta, 1);
+  state.phoneCalendarYear = target.getFullYear();
+  state.phoneCalendarMonth = target.getMonth();
+  const selected = parseLocalDateOnly(state.phoneCalendarSelected);
+  if (
+    !selected ||
+    selected.getFullYear() !== state.phoneCalendarYear ||
+    selected.getMonth() !== state.phoneCalendarMonth
+  ) {
+    state.phoneCalendarSelected = localDateOnly(target);
+  }
+  renderPhone();
+}
+
+function renderCalendarView() {
+  const screen = refs.phoneScreen;
+  const year = state.phoneCalendarYear;
+  const month = state.phoneCalendarMonth;
+  const today = localDateOnly();
+  const selected = state.phoneCalendarSelected;
+  const navigation = makeNode('div', 'phone-calendar-nav');
+  const prev = makeNode('button', 'small-btn phone-calendar-prev', '‹');
+  prev.type = 'button';
+  prev.setAttribute('aria-label', '上个月');
+  prev.addEventListener('click', () => moveCalendarMonth(-1));
+  const next = makeNode('button', 'small-btn phone-calendar-next', '›');
+  next.type = 'button';
+  next.setAttribute('aria-label', '下个月');
+  next.addEventListener('click', () => moveCalendarMonth(1));
+  navigation.append(prev, makeNode('div', 'phone-calendar-month', `${year}年${month + 1}月`), next);
+  screen.append(navigation);
+
+  const weekdays = makeNode('div', 'phone-calendar-weekdays');
+  for (const label of ['一', '二', '三', '四', '五', '六', '日']) {
+    weekdays.append(makeNode('span', '', label));
+  }
+  screen.append(weekdays);
+
+  const grid = makeNode('div', 'phone-calendar-grid');
+  const firstDay = new Date(year, month, 1);
+  const offset = (firstDay.getDay() + 6) % 7;
+  for (let index = 0; index < offset; index += 1) {
+    grid.append(makeNode('span', 'phone-day phone-day-blank'));
+  }
+  const days = new Date(year, month + 1, 0).getDate();
+  for (let day = 1; day <= days; day += 1) {
+    const date = localDateOnly(new Date(year, month, day));
+    const period = periodForDate(date, today);
+    const isToday = date === today;
+    const isSelected = date === selected;
+    const hasCountdown = state.countdowns.some((item) => item.date === date);
+    const button = makeNode('button', 'phone-day');
+    button.type = 'button';
+    button.dataset.date = date;
+    if (period) button.classList.add('is-period');
+    if (period && period.startDate === date) button.classList.add('is-period-start');
+    if (period && period.endDate === date) button.classList.add('is-period-end');
+    if (period && !period.endDate) button.classList.add('is-period-open');
+    if (isToday) button.classList.add('is-today');
+    if (isSelected) button.classList.add('is-selected');
+    button.setAttribute(
+      'aria-label',
+      `${date}${period ? '，经期' : ''}${hasCountdown ? '，有倒计时' : ''}`,
+    );
+    button.append(makeNode('span', 'phone-day-number', String(day)));
+    if (hasCountdown) button.append(makeNode('span', 'phone-day-dot'));
+    button.addEventListener('click', () => {
+      state.phoneCalendarSelected = date;
+      renderPhone();
+    });
+    grid.append(button);
+  }
+  while (grid.children.length % 7 !== 0) {
+    grid.append(makeNode('span', 'phone-day phone-day-blank'));
+  }
+  screen.append(grid);
+
+  const legend = makeNode('div', 'phone-calendar-legend');
+  const periodKey = makeNode('span', 'phone-legend-item');
+  periodKey.append(makeNode('span', 'phone-legend-swatch'), document.createTextNode('经期'));
+  const countdownKey = makeNode('span', 'phone-legend-item');
+  const dot = makeNode('span', 'phone-day-dot');
+  countdownKey.append(dot, document.createTextNode('倒计时'));
+  legend.append(periodKey, countdownKey);
+  screen.append(legend);
+
+  const openPeriod = getOpenPeriod();
+  const selectedPeriod = periodForDate(selected, today);
+  const datePanel = makeNode('section', 'phone-calendar-panel');
+  datePanel.append(makeNode('div', 'phone-calendar-selected', formatPhoneDate(selected)));
+
+  const actions = makeNode('div', 'phone-calendar-actions');
+  const startButton = makeNode('button', 'small-btn', '从这天开始经期');
+  startButton.type = 'button';
+  startButton.addEventListener('click', () => markPeriodStart(selected));
+  const endButton = makeNode('button', 'small-btn', '到这天结束经期');
+  endButton.type = 'button';
+  const canEnd = Boolean(openPeriod && selected >= openPeriod.startDate);
+  endButton.disabled = !canEnd;
+  endButton.addEventListener('click', () => markPeriodEnd(selected));
+  const countdownButton = makeNode('button', 'small-btn', '在这天加倒计时');
+  countdownButton.type = 'button';
+  countdownButton.addEventListener('click', () => openCountdownForDate(selected));
+  actions.append(startButton, endButton, countdownButton);
+
+  if (selectedPeriod) {
+    const deleteButton = makeNode('button', 'small-btn memory-delete', '删掉这一期');
+    deleteButton.type = 'button';
+    deleteButton.addEventListener('click', () => deletePeriodForDate(selected));
+    actions.append(deleteButton);
+  }
+  datePanel.append(actions);
+
+  if (openPeriod && !openPeriod.endDate) {
+    datePanel.append(
+      makeNode(
+        'p',
+        'field-help',
+        `正在记经期：从 ${openPeriod.startDate} 开始，还没点结束。点结束日，再按“到这天结束经期”。`,
+      ),
+    );
+  }
+
+  const eventsOnDate = state.countdowns.filter((item) => item.date === selected);
+  if (eventsOnDate.length) {
+    const events = makeNode('div', 'phone-calendar-events');
+    events.append(makeNode('div', 'phone-calendar-events-title', '这天的倒计时'));
+    for (const item of eventsOnDate) {
+      const event = makeNode('button', 'phone-calendar-event');
+      event.type = 'button';
+      event.append(
+        makeNode('span', '', item.title),
+        makeNode('span', 'phone-calendar-event-days', countdownDaysLabel(item.date)),
+      );
+      event.addEventListener('click', () => {
+        state.phoneView = 'countdowns';
+        renderPhone();
+      });
+      events.append(event);
+    }
+    datePanel.append(events);
+  }
+  datePanel.append(
+    makeNode('p', 'field-help', '点日期选择，再按开始或结束标注经期。倒计时的日子会冒一个小点。'),
+  );
+  screen.append(datePanel);
+}
+
+async function markPeriodStart(date) {
+  if (!isDateOnly(date)) return;
+  if (getOpenPeriod()) {
+    showToast('上一段还没点结束，先点结束');
+    return;
+  }
+  if (periodForDate(date)) {
+    showToast('这天已经在经期里了');
+    return;
+  }
+  const period = {
+    id: newId(),
+    startDate: date,
+    endDate: '',
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  try {
+    await putPeriod(period);
+  } catch (error) {
+    console.error('Could not mark period start', error);
+    showToast('没标上，稍后再试');
+    return;
+  }
+  state.periods.push(period);
+  showToast('标了开始');
+  renderPhone();
+}
+
+async function markPeriodEnd(date) {
+  if (!isDateOnly(date)) return;
+  const openPeriod = getOpenPeriod();
+  if (!openPeriod) {
+    showToast('先点一个开始日');
+    return;
+  }
+  if (date < openPeriod.startDate) {
+    showToast('结束日不能早于开始日');
+    return;
+  }
+  openPeriod.endDate = date;
+  openPeriod.updatedAt = nowIso();
+  try {
+    await putPeriod(openPeriod);
+  } catch (error) {
+    openPeriod.endDate = '';
+    openPeriod.updatedAt = nowIso();
+    console.error('Could not mark period end', error);
+    showToast('没标上，稍后再试');
+    return;
+  }
+  showToast('标了结束');
+  renderPhone();
+}
+
+async function deletePeriodForDate(date) {
+  const period = periodForDate(date);
+  if (!period) {
+    showToast('这天没有经期记录');
+    return;
+  }
+  const ok = await askConfirm({
+    title: '删掉这一期？',
+    message: `会删掉 ${period.startDate}${period.endDate ? ` ~ ${period.endDate}` : ' 开始的这一期'}。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removePeriod(period.id);
+  } catch (error) {
+    console.error('Could not delete period', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.periods = state.periods.filter((item) => item.id !== period.id);
+  showToast('删掉了');
+  renderPhone();
+}
+
+function openCountdownForDate(date) {
+  state.phoneCountdownDraftDate = isDateOnly(date) ? date : localDateOnly();
+  state.phoneCountdownDraftTitle = '';
+  state.phoneCountdownDraftPinned = false;
+  state.phoneView = 'countdowns';
+  renderPhone();
+  requestAnimationFrame(() => {
+    const input = document.getElementById('phone-countdown-title');
+    if (input) input.focus();
+  });
+}
+
+function renderCountdownsView() {
+  const screen = refs.phoneScreen;
+  const form = makeNode('div', 'phone-countdown-form');
+  const titleInput = makeNode('input', 'text-input');
+  titleInput.id = 'phone-countdown-title';
+  titleInput.type = 'text';
+  titleInput.maxLength = 100;
+  titleInput.placeholder = '比如：考试、见面、纪念日';
+  titleInput.value = state.phoneCountdownDraftTitle || '';
+  titleInput.addEventListener('input', () => {
+    state.phoneCountdownDraftTitle = titleInput.value;
+  });
+  const dateInput = makeNode('input', 'text-input');
+  dateInput.id = 'phone-countdown-date';
+  dateInput.type = 'date';
+  dateInput.value = isDateOnly(state.phoneCountdownDraftDate)
+    ? state.phoneCountdownDraftDate
+    : localDateOnly();
+  dateInput.addEventListener('change', () => {
+    state.phoneCountdownDraftDate = dateInput.value;
+  });
+  const pinRow = makeNode('label', 'phone-check-row');
+  const pinInput = makeNode('input');
+  pinInput.id = 'phone-countdown-pinned';
+  pinInput.type = 'checkbox';
+  pinInput.checked = Boolean(state.phoneCountdownDraftPinned);
+  pinInput.addEventListener('change', () => {
+    state.phoneCountdownDraftPinned = pinInput.checked;
+  });
+  pinRow.append(pinInput, makeNode('span', '', '钉到桌面卡片'));
+  const addButton = makeNode('button', 'primary-btn', '加进去');
+  addButton.id = 'phone-countdown-add';
+  addButton.type = 'button';
+  addButton.addEventListener('click', () => addCountdownFromForm());
+  form.append(titleInput, dateInput, pinRow, addButton);
+  screen.append(form);
+
+  const list = makeNode('div', 'phone-countdown-list');
+  const items = [...state.countdowns].sort(compareCountdownsForDisplay);
+  if (!items.length) {
+    list.append(phoneEmpty('还没有倒计时。加一个，重要的可以钉到桌面。'));
+  } else {
+    for (const item of items) {
+      const card = makeNode('article', 'phone-countdown');
+      card.dataset.countdownId = item.id;
+      const head = makeNode('div', 'phone-countdown-head');
+      head.append(
+        makeNode('div', 'phone-countdown-title', item.title),
+        makeNode(
+          'div',
+          'phone-countdown-meta',
+          `${item.date} · ${countdownDaysLabel(item.date)} · ${item.createdBy === 'assistant' ? '它设的' : '你设的'}`,
+        ),
+      );
+      const actions = makeNode('div', 'phone-countdown-actions');
+      const pinButton = makeNode('button', 'small-btn', item.pinned ? '取消桌面卡片' : '钉到桌面');
+      pinButton.type = 'button';
+      pinButton.addEventListener('click', () => toggleCountdownPinned(item.id));
+      const deleteButton = makeNode('button', 'small-btn memory-delete', '删除');
+      deleteButton.type = 'button';
+      deleteButton.addEventListener('click', () => deleteCountdownById(item.id));
+      actions.append(pinButton, deleteButton);
+      card.append(head, actions);
+      list.append(card);
+    }
+  }
+  screen.append(list);
+}
+
+async function addCountdownFromForm() {
+  const title = (state.phoneCountdownDraftTitle || '').trim();
+  const date = state.phoneCountdownDraftDate;
+  if (!title) {
+    showToast('先写个标题');
+    return;
+  }
+  if (!isDateOnly(date)) {
+    showToast('选个日期');
+    return;
+  }
+  const countdown = {
+    id: newId(),
+    title: title.slice(0, 100),
+    date,
+    createdBy: 'user',
+    pinned: Boolean(state.phoneCountdownDraftPinned),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  try {
+    await putCountdown(countdown);
+  } catch (error) {
+    console.error('Could not add countdown', error);
+    showToast('没加上，稍后再试');
+    return;
+  }
+  state.countdowns.push(countdown);
+  state.phoneCountdownDraftTitle = '';
+  state.phoneCountdownDraftDate = localDateOnly();
+  state.phoneCountdownDraftPinned = false;
+  showToast('记下了');
+  renderPhone();
+}
+
+async function toggleCountdownPinned(id) {
+  const item = state.countdowns.find((countdown) => countdown.id === id);
+  if (!item) return;
+  item.pinned = !item.pinned;
+  item.updatedAt = nowIso();
+  try {
+    await putCountdown(item);
+  } catch (error) {
+    item.pinned = !item.pinned;
+    console.error('Could not pin countdown', error);
+    showToast('没改成，稍后再试');
+    return;
+  }
+  renderPhone();
+}
+
+async function deleteCountdownById(id) {
+  const item = state.countdowns.find((countdown) => countdown.id === id);
+  if (!item) return;
+  const ok = await askConfirm({
+    title: '删掉这个倒计时？',
+    message: `「${item.title}」会被删掉。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeCountdown(id);
+  } catch (error) {
+    console.error('Could not delete countdown', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.countdowns = state.countdowns.filter((countdown) => countdown.id !== id);
+  showToast('删掉了');
+  renderPhone();
+}
+
 function openConversations() {
   if (state.streaming) return;
   setListStatus('');
@@ -1669,18 +2564,31 @@ async function generateReply(conversation) {
   const unsummarizedMessages = getUnsummarizedMessages(conversation);
   const recentMessages = selectRecentMessages(unsummarizedMessages);
   const excludedMessageIds = new Set(recentMessages.map((message) => message.id));
-  const memoryText = buildMemoryContext({
+  const today = localDateOnly();
+  const latestMomentForChat = selectLatestMomentForChat(state.moments);
+  const memoryContext = buildMemoryContext({
     currentConversation: conversation,
     settings: state.settings,
     conversations: state.conversations,
     anchors: state.anchors,
     notes: state.notes,
     summaries: state.summaries,
+    moments: state.moments.filter(
+      (moment) => !latestMomentForChat || moment.id !== latestMomentForChat.id,
+    ),
     excludedMessageIds,
   });
+  const phoneContext = buildPhoneContext({
+    periods: state.periods,
+    countdowns: state.countdowns,
+    latestMoment: latestMomentForChat,
+    today,
+  });
+  const memoryText = [memoryContext, phoneContext].filter(Boolean).join('\n\n');
   const promptMessages = buildPromptMessages(conversation, state.settings, {
     memoryText,
     messages: recentMessages,
+    systemTail: buildActionPrompt(today),
   });
   const controller = new AbortController();
   state.streaming = {
@@ -1716,7 +2624,7 @@ async function generateReply(conversation) {
         if (!state.streaming) return;
         state.streaming.content += delta;
         if (state.streaming.bubble) {
-          state.streaming.bubble.textContent = state.streaming.content;
+          state.streaming.bubble.textContent = visibleStreamingContent(state.streaming.content);
         }
         if (state.stickToBottom) scrollToBottom(false);
       },
@@ -1735,10 +2643,11 @@ async function generateReply(conversation) {
         if (state.stickToBottom) scrollToBottom(false);
       },
     });
+    const parsedReply = parseAssistantActions(result.content);
     const assistant = {
       id: newId(),
       role: 'assistant',
-      content: result.content,
+      content: parsedReply.cleanContent.trim() || '……',
       createdAt: nowIso(),
       model: modelUsed,
     };
@@ -1750,25 +2659,44 @@ async function generateReply(conversation) {
     conversation.messages.push(assistant);
     conversation.updatedAt = nowIso();
     sortConversations();
-    state.streaming = null;
     state.error = null;
     await persistConversation(conversation);
+    let actionNotices = [];
+    if (parsedReply.actions.length) {
+      actionNotices = await applyAssistantActions(parsedReply.actions, {
+        conversation,
+        assistantMessage: assistant,
+      });
+    }
+    if (latestMomentForChat) {
+      latestMomentForChat.chatInjectedAt = nowIso();
+      try {
+        await putMoment(latestMomentForChat);
+      } catch (error) {
+        console.error('Could not mark moment as introduced', error);
+      }
+    }
+    state.streaming = null;
     const stick = state.stickToBottom;
     renderChat();
     if (stick) requestAnimationFrame(() => scrollToBottom(true));
     updateComposer();
+    if (actionNotices.length) {
+      showToast(actionNotices.join('；'));
+    }
     window.setTimeout(() => maybeAutoSummarize(conversation.id), 0);
   } catch (error) {
     const partial = state.streaming ? state.streaming.content : '';
+    const partialContent = parseAssistantActions(partial).cleanContent.trim();
     const partialReasoning = state.streaming ? state.streaming.reasoning : '';
     const aborted = (error && error.name === 'AbortError') || controller.signal.aborted;
     state.streaming = null;
     if (aborted) {
-      if (partial.trim()) {
+      if (partialContent) {
         conversation.messages.push({
           id: newId(),
           role: 'assistant',
-          content: partial,
+          content: partialContent,
           createdAt: nowIso(),
           model: modelUsed,
           stopped: true,
@@ -1789,11 +2717,11 @@ async function generateReply(conversation) {
           ? error.detail
           : String(error && error.stack ? error.stack : error);
       const kind = error instanceof ApiError ? error.kind : 'other';
-      if (partial.trim()) {
+      if (partialContent) {
         conversation.messages.push({
           id: newId(),
           role: 'assistant',
-          content: partial,
+          content: partialContent,
           createdAt: nowIso(),
           model: modelUsed,
           interrupted: true,
@@ -1811,6 +2739,82 @@ async function generateReply(conversation) {
       console.error('Stream failed', error);
     }
   }
+}
+
+async function applyAssistantActions(actions, { conversation, assistantMessage }) {
+  const notices = [];
+  for (const action of actions) {
+    try {
+      if (action.type === 'pin') {
+        let source = findQuoteSource(conversation, action.quote);
+        let sourceConversation = conversation;
+        if (!source) {
+          const otherConversations = state.conversations
+            .filter((item) => item && item.id !== conversation.id)
+            .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+          for (const candidate of otherConversations) {
+            const candidateSource = findQuoteSource(candidate, action.quote);
+            if (candidateSource) {
+              source = candidateSource;
+              sourceConversation = candidate;
+              break;
+            }
+          }
+        }
+        if (!source || !source.message) continue;
+        const text = source.text.trim();
+        const duplicate = state.anchors.some(
+          (anchor) =>
+            anchor.messageId === source.message.id && String(anchor.text || '').trim() === text,
+        );
+        if (duplicate) continue;
+        const anchor = {
+          id: newId(),
+          text,
+          role: source.message.role === 'assistant' ? 'assistant' : 'user',
+          conversationId: sourceConversation.id,
+          conversationTitle: sourceConversation.title || '新对话',
+          messageId: source.message.id,
+          messageCreatedAt: source.message.createdAt || nowIso(),
+          createdAt: nowIso(),
+        };
+        await putAnchor(anchor);
+        state.anchors.unshift(anchor);
+        notices.push('它自己钉了一句');
+      } else if (action.type === 'moment') {
+        const moment = {
+          id: newId(),
+          author: 'assistant',
+          text: action.text,
+          comments: [],
+          awaitingAutoReply: false,
+          chatInjectedAt: '',
+          createdAt: nowIso(),
+        };
+        await putMoment(moment);
+        state.moments.unshift(moment);
+        notices.push('它发了一条朋友圈');
+      } else if (action.type === 'countdown') {
+        if (!isDateOnly(action.date)) continue;
+        const countdown = {
+          id: newId(),
+          title: action.title,
+          date: action.date,
+          createdBy: 'assistant',
+          pinned: action.pinned === true,
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+        };
+        await putCountdown(countdown);
+        state.countdowns.unshift(countdown);
+        notices.push('它记了一个倒计时');
+      }
+    } catch (error) {
+      console.error('Could not apply assistant action', action, error);
+    }
+  }
+  if (refs.dialogPhone.open) renderPhone();
+  return notices;
 }
 
 function maybeAutoSummarize(conversationId) {
@@ -1931,11 +2935,20 @@ function handleExport() {
     return;
   }
   try {
-    const backup = createBackup(state.conversations, state.settings, {
-      anchors: state.anchors,
-      notes: state.notes,
-      summaries: state.summaries,
-    });
+    const backup = createBackup(
+      state.conversations,
+      state.settings,
+      {
+        anchors: state.anchors,
+        notes: state.notes,
+        summaries: state.summaries,
+      },
+      {
+        moments: state.moments,
+        periods: state.periods,
+        countdowns: state.countdowns,
+      },
+    );
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1949,7 +2962,7 @@ function handleExport() {
     setLastExportAt(state.lastExportAt);
     updateExportNote();
     setDataStatus(
-      `导出好了：${state.conversations.length} 段对话，${state.anchors.length} 个锚，${state.notes.length} 条记忆，${state.summaries.length} 条小结。`,
+      `导出好了：${state.conversations.length} 段对话，${state.anchors.length} 个锚，${state.notes.length} 条记忆，${state.summaries.length} 条小结，${state.moments.length} 条朋友圈。`,
       'success',
     );
   } catch (error) {
@@ -2000,6 +3013,10 @@ async function handleImportFile(event) {
       parsed.hasMemoryData
         ? `备份里的 ${parsed.memory.anchors.length} 个锚、${parsed.memory.notes.length} 条记忆、${parsed.memory.summaries.length} 条小结也会一起恢复。`
         : '这是旧版备份，不带记忆；你现在的底稿、锚、记忆和小结会保留。'
+    }\n${
+      parsed.hasPhoneData
+        ? `备份里的 ${parsed.phone.moments.length} 条朋友圈、${parsed.phone.periods.length} 段经期、${parsed.phone.countdowns.length} 个倒计时也会一起恢复。`
+        : '旧版备份不带小手机；你现在的朋友圈、经期和倒计时会保留。'
     }\nAPI key 会保留现在的，不会被文件覆盖。\n\n要继续吗？`,
     okText: '导入',
   });
@@ -2009,6 +3026,8 @@ async function handleImportFile(event) {
       conversations: parsed.conversations,
       replaceMemory: parsed.hasMemoryData,
       memory: parsed.memory,
+      replacePhone: parsed.hasPhoneData,
+      phone: parsed.phone,
     });
   } catch (error) {
     console.error('Import failed', error);
@@ -2021,7 +3040,13 @@ async function handleImportFile(event) {
     state.notes = parsed.memory.notes;
     state.summaries = parsed.memory.summaries;
   }
+  if (parsed.hasPhoneData) {
+    state.moments = parsed.phone.moments;
+    state.periods = parsed.phone.periods;
+    state.countdowns = parsed.phone.countdowns;
+  }
   state.memoryGeneration += 1;
+  state.phoneGeneration += 1;
   sortConversations();
   state.settings = {
     ...state.settings,
@@ -2044,6 +3069,7 @@ async function handleImportFile(event) {
   updateComposer();
   updateMemoryBadge();
   if (refs.dialogMemory.open) renderMemoryLists();
+  if (refs.dialogPhone.open) renderPhone();
   requestAnimationFrame(() => scrollToBottom(true));
   setDataStatus(`导入好了：${parsed.conversations.length} 段对话。`, 'success');
 }
@@ -2110,6 +3136,11 @@ function bindEvents() {
   refs.btnMenu.addEventListener('click', openConversations);
   refs.btnNewChat.addEventListener('click', () => startNewChat());
   refs.btnMemory.addEventListener('click', () => openMemory());
+  refs.btnPhone.addEventListener('click', () => openPhone());
+  refs.btnPhoneBack.addEventListener('click', () => {
+    state.phoneView = 'home';
+    renderPhone();
+  });
   refs.btnSettings.addEventListener('click', () => openSettings());
   refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
@@ -2191,6 +3222,10 @@ function bindEvents() {
   });
   refs.dialogSettings.addEventListener('close', handleSettingsClosed);
   refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
+  refs.dialogPhone.addEventListener('close', () => {
+    state.phoneView = 'home';
+    state.momentSearch = '';
+  });
   refs.dialogEditText.addEventListener('close', () => {
     if (editTextResolver) {
       const finish = editTextResolver;
@@ -2217,6 +3252,7 @@ function bindEvents() {
     refs.dialogConversations,
     refs.dialogSettings,
     refs.dialogMemory,
+    refs.dialogPhone,
     refs.dialogActions,
     refs.dialogRename,
     refs.dialogConfirm,
@@ -2253,6 +3289,8 @@ function setStaticIcons() {
   applyIcon(refs.btnMenu, 'menu');
   applyIcon(refs.btnNewChat, 'plus');
   applyIcon(refs.btnMemoryIcon, 'bookmark');
+  applyIcon(refs.btnPhoneIcon, 'phone');
+  applyIcon(refs.btnPhoneBack, 'back');
   applyIcon(refs.btnSettings, 'settings');
   applyIcon(refs.btnSend, 'send');
   applyIcon(refs.btnStop, 'stop');
@@ -2293,6 +3331,20 @@ async function init() {
     console.error('Could not read memory', error);
     memoryLoadFailed = true;
   }
+  let phoneLoadFailed = false;
+  try {
+    const [moments, periods, countdowns] = await Promise.all([
+      getAllMoments(),
+      getAllPeriods(),
+      getAllCountdowns(),
+    ]);
+    state.moments = moments;
+    state.periods = periods;
+    state.countdowns = countdowns;
+  } catch (error) {
+    console.error('Could not read little phone data', error);
+    phoneLoadFailed = true;
+  }
   sortConversations();
   chooseInitialConversation();
   updateHeader();
@@ -2309,6 +3361,10 @@ async function init() {
   }
   if (loadFailed) showToast('读不出旧记录，试试刷新或换 Chrome 打开');
   if (memoryLoadFailed) showToast('记忆读不出来，刷新再试试');
+  if (phoneLoadFailed) showToast('小手机里的数据读不出来，刷新再试试');
+  if (!phoneLoadFailed) {
+    window.setTimeout(() => resumePendingMomentReplies(), 1200);
+  }
 }
 
 init().catch((error) => {
