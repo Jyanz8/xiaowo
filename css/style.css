@@ -47,6 +47,7 @@
   --shadow: 0 18px 40px rgba(73, 45, 39, 0.12);
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   --font-serif: var(--font-sans);
+  --font-songti: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", "Source Han Serif CN", serif;
   color-scheme: light;
   -webkit-text-size-adjust: 100%;
 }
@@ -1651,6 +1652,109 @@ dialog::backdrop {
    Mini dialogs
    ------------------------------------------------------------ */
 
+.reader-settings-dialog {
+  position: fixed;
+  inset: auto 0 0 0;
+  width: min(100vw, 520px);
+  max-width: 520px;
+  margin: 0 auto;
+  border-radius: 24px 24px 0 0;
+  background: var(--surface);
+  box-shadow: 0 -18px 50px rgba(50, 30, 25, 0.22);
+  overflow: hidden;
+}
+
+.reader-settings-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 9px 18px calc(22px + env(safe-area-inset-bottom));
+}
+
+.reader-settings-handle {
+  align-self: center;
+  width: 34px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+
+.reader-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.reader-settings-title {
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.reader-settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reader-settings-label {
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.reader-settings-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.reader-setting-option {
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--paper);
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  text-align: center;
+}
+
+.reader-setting-option:hover {
+  border-color: var(--line-strong);
+  background: var(--rose-wash);
+}
+
+.reader-setting-option.active {
+  border-color: var(--rose);
+  background: var(--rose-wash);
+  color: var(--rose-deep);
+  font-weight: 650;
+}
+
+.reader-settings-stat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 2px;
+  color: var(--ink-soft);
+  font-size: 13px;
+}
+
+.reader-settings-stat span:last-child {
+  color: var(--rose-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-settings-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
 .mini-dialog {
   width: min(calc(100vw - 32px), 360px);
   margin: auto;
@@ -2359,6 +2463,77 @@ dialog::backdrop {
   padding: 0 0 34px;
   background: var(--paper);
   color: var(--ink);
+}
+
+.phone-screen[data-view='book'][data-reader-mode='paged'] {
+  padding: 0;
+  overflow: hidden;
+}
+
+.book-paged {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 10px 22px 0;
+  box-sizing: border-box;
+}
+
+.book-pages-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.book-pages {
+  position: relative;
+  height: 100%;
+  column-fill: auto;
+  column-gap: 0;
+  transition: transform 0.16s ease;
+  will-change: transform;
+}
+
+.book-pages .book-chapter-head {
+  padding: 6px 0 16px;
+  break-inside: avoid;
+}
+
+.book-pages .book-chapter {
+  padding: 0;
+}
+
+.book-pages .book-chapter h1,
+.book-pages .book-chapter h2,
+.book-pages .book-chapter h3,
+.book-pages .book-chapter h4 {
+  break-after: avoid;
+}
+
+.book-pages .book-chapter img,
+.book-pages .book-chapter blockquote,
+.book-pages .book-chapter table {
+  break-inside: avoid;
+}
+
+.book-page-number {
+  flex: none;
+  height: 28px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 28px;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+
+.reading-font-songti .book-chapter,
+.reading-font-songti .book-chapter-title,
+.reading-font-songti .book-chapter h1,
+.reading-font-songti .book-chapter h2,
+.reading-font-songti .book-chapter h3,
+.reading-font-songti .book-chapter h4 {
+  font-family: var(--font-songti);
 }
 
 .book-shelf {

@@ -70,6 +70,17 @@ export function bookProgressPercent(book) {
   return Math.min(100, Math.round(((chapter + scroll) / total) * 100));
 }
 
+export function formatReadingDuration(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (total === 0) return '0 分钟';
+  if (total < 60) return '不到 1 分钟';
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`;
+}
+
 export function bookChapterTitle(book, index) {
   const chapter = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
   return chapter && chapter.title ? chapter.title : '';

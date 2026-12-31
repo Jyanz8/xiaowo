@@ -78,6 +78,7 @@ import {
   bookChapterPlainText,
   bookChapterTitle,
   bookProgressPercent,
+  formatReadingDuration,
   parseEpubFile,
 } from './reading.js';
 import {
@@ -305,6 +306,10 @@ const refs = {
   btnReaderToc: $('#btn-reader-toc'),
   btnBookReaderNote: $('#btn-book-note'),
   btnBookReaderNotes: $('#btn-book-notes'),
+  dialogReaderSettings: $('#dialog-reader-settings'),
+  btnReaderSettingsClose: $('#btn-reader-settings-close'),
+  readerSettingsTime: $('#reader-settings-time'),
+  readerSettingsNote: $('#reader-settings-note'),
   phoneTitle: $('#phone-title'),
   phoneAppbar: $('#phone-appbar'),
   phoneAppbarRight: $('#phone-appbar-right'),
@@ -351,8 +356,12 @@ const state = {
   bookId: '',
   bookChapter: 0,
   bookScroll: 0,
+  bookPage: 0,
+  bookPageCount: 1,
   bookSelection: '',
   bookProgressTimer: null,
+  bookReadingTimer: null,
+  bookReadingDirty: false,
   bookImportBusy: false,
   momentCommentDrafts: {},
   momentSearchOpen: false,
@@ -2378,6 +2387,7 @@ function renderPhone() {
     bookToc: '目录',
   };
   if (!titles[state.phoneView]) state.phoneView = 'home';
+  if (state.phoneView !== 'book') stopBookReadingClock();
   updatePhoneStatusTime();
   if (refs.phoneAppbar) refs.phoneAppbar.hidden = state.phoneView === 'home';
   if (refs.phoneTitle) refs.phoneTitle.textContent = titles[state.phoneView];
@@ -3721,6 +3731,27 @@ function sortedBooks() {
   );
 }
 
+function bookReaderMode(book) {
+  return book && book.readerMode === 'paged' ? 'paged' : 'scroll';
+}
+
+function bookReaderFont(book) {
+  return book && book.readerFont === 'songti' ? 'songti' : 'system';
+}
+
+function bookReadingTimeText(book) {
+  return formatReadingDuration(book && book.readingSeconds);
+}
+
+function bookReaderStatusText(book) {
+  const total = Array.isArray(book && book.chapters) ? book.chapters.length : 0;
+  const chapter = Math.min(
+    Math.max(Number(book && book.currentChapter) || 0, 0),
+    Math.max(0, total - 1),
+  );
+  return `第 ${total ? chapter + 1 : 0}/${total} 章 · 已读 ${bookProgressPercent(book)}% · ${bookReadingTimeText(book)}`;
+}
+
 function bookNotesFor(bookId) {
   return state.bookNotes
     .filter((note) => note && note.bookId === bookId)
@@ -3736,14 +3767,72 @@ function updateBookProgress(book) {
 
 function updateBookReaderProgress(book) {
   if (!book) return;
-  const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
-  const chapter = Math.min(Math.max(Number(state.bookChapter) || 0, 0), Math.max(0, total - 1));
   const percent = updateBookProgress(book);
-  const quote = total ? `${chapter + 1}/${total}` : '0/0';
+  refreshBookReaderLabels(book, percent);
+}
+
+function refreshBookReaderLabels(book, percent = bookProgressPercent(book)) {
+  if (!book) return;
   if (refs.phoneReaderProgressText) {
-    refs.phoneReaderProgressText.textContent = `第 ${quote} 章 · 已读 ${percent}%`;
+    refs.phoneReaderProgressText.textContent = bookReaderStatusText(book);
   }
   if (refs.phoneReaderProgressFill) refs.phoneReaderProgressFill.style.width = `${percent}%`;
+  if (refs.dialogReaderSettings && refs.dialogReaderSettings.open) {
+    updateReaderSettingsUI(book);
+  }
+}
+
+function refreshBookPageIndicator() {
+  const pageNumber = document.getElementById('book-page-number');
+  if (pageNumber) {
+    pageNumber.textContent = `${state.bookPage + 1} / ${state.bookPageCount}`;
+  }
+}
+
+function bookReadingActive() {
+  if (!refs.dialogPhone || !refs.dialogPhone.open) return false;
+  if (state.phoneView !== 'book' || document.hidden) return false;
+  if (refs.dialogBookNote && refs.dialogBookNote.open) return false;
+  if (refs.dialogReaderSettings && refs.dialogReaderSettings.open) return false;
+  return true;
+}
+
+function startBookReadingClock() {
+  if (state.bookReadingTimer) return;
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  book.readingSeconds = Math.max(0, Number(book.readingSeconds) || 0);
+  state.bookReadingTimer = window.setInterval(() => {
+    if (!bookReadingActive()) return;
+    const current = getBookById(state.bookId);
+    if (!current) return;
+    current.readingSeconds = Math.max(0, Number(current.readingSeconds) || 0) + 1;
+    state.bookReadingDirty = true;
+    refreshBookReaderLabels(current);
+    if (current.readingSeconds % 15 === 0) {
+      state.bookReadingDirty = false;
+      putBook(current).catch((error) => {
+        console.error('Could not save reading time', error);
+        state.bookReadingDirty = true;
+      });
+    }
+  }, 1000);
+}
+
+function stopBookReadingClock() {
+  if (state.bookReadingTimer) {
+    window.clearInterval(state.bookReadingTimer);
+    state.bookReadingTimer = null;
+  }
+  if (!state.bookReadingDirty) return;
+  state.bookReadingDirty = false;
+  const book = getBookById(state.bookId);
+  if (book) {
+    putBook(book).catch((error) => {
+      console.error('Could not save reading time', error);
+      state.bookReadingDirty = true;
+    });
+  }
 }
 
 function scheduleBookProgressSave() {
@@ -3826,6 +3915,9 @@ async function handleBookFileSelection(event) {
       chapters: parsed.chapters,
       currentChapter: 0,
       chapterScroll: 0,
+      readerMode: 'scroll',
+      readerFont: 'system',
+      readingSeconds: 0,
       progressPercent: 0,
       createdAt: nowIso(),
       updatedAt: nowIso(),
@@ -3856,20 +3948,23 @@ function openBook(bookId) {
     book.chapters.length - 1,
   );
   state.bookScroll = Math.min(1, Math.max(0, Number(book.chapterScroll) || 0));
+  state.bookPage = 0;
   state.bookSelection = '';
   state.phoneView = 'book';
   renderPhone();
 }
 
-function goToBookChapter(index) {
+function goToBookChapter(index, { scroll = 0 } = {}) {
   const book = getBookById(state.bookId);
   if (!book || !Array.isArray(book.chapters) || !book.chapters.length) return;
   const target = Math.min(Math.max(Number(index) || 0, 0), book.chapters.length - 1);
   flushBookProgress();
   book.currentChapter = target;
-  book.chapterScroll = 0;
+  const targetScroll = Math.min(1, Math.max(0, Number(scroll) || 0));
+  book.chapterScroll = targetScroll;
   state.bookChapter = target;
-  state.bookScroll = 0;
+  state.bookScroll = targetScroll;
+  state.bookPage = 0;
   state.bookSelection = '';
   state.phoneView = 'book';
   updateBookProgress(book);
@@ -3923,7 +4018,13 @@ function renderBooksView() {
     info.append(
       makeNode('span', 'book-card-title', book.title || '没有名字的书'),
       makeNode('span', 'book-card-author', book.author || '未知作者'),
-      makeNode('span', 'book-card-progress', `已读 ${bookProgressPercent(book)}%`),
+      makeNode(
+        'span',
+        'book-card-progress',
+        `已读 ${bookProgressPercent(book)}%${
+          Number(book.readingSeconds) > 0 ? ` · ${bookReadingTimeText(book)}` : ''
+        }`,
+      ),
     );
     const track = makeNode('span', 'book-progress-track');
     const fill = makeNode('span', 'book-progress-fill');
@@ -3943,29 +4044,20 @@ function renderBooksView() {
   screen.append(wrapper);
 }
 
-function renderBookView() {
-  const book = getBookById(state.bookId);
-  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) {
-    state.phoneView = 'books';
-    renderBooksView();
-    return;
-  }
-  const total = book.chapters.length;
-  const chapterIndex = Math.min(
-    Math.max(Number(state.bookChapter) || 0, 0),
-    total - 1,
-  );
-  state.bookChapter = chapterIndex;
-  book.currentChapter = chapterIndex;
-  if (refs.phoneTitle) refs.phoneTitle.textContent = book.title || '读书';
-  const wrapper = makeNode('div', 'book-reader');
-  const chapter = book.chapters[chapterIndex];
+function makeBookChapterHeading(book, chapterIndex, chapter, total) {
   const heading = makeNode('div', 'book-chapter-head');
   heading.append(
-    makeNode('div', 'book-chapter-kicker', `${book.author || '未知作者'} · 第 ${chapterIndex + 1} / ${total} 章`),
+    makeNode(
+      'div',
+      'book-chapter-kicker',
+      `${book.author || '未知作者'} · 第 ${chapterIndex + 1} / ${total} 章`,
+    ),
     makeNode('h2', 'book-chapter-title', chapter.title || `第 ${chapterIndex + 1} 节`),
   );
-  wrapper.append(heading);
+  return heading;
+}
+
+function makeBookChapterArticle(chapter) {
   const content = makeNode('article', 'book-chapter');
   content.id = 'book-chapter';
   content.innerHTML = chapter.html || '';
@@ -3976,30 +4068,219 @@ function renderBookView() {
   ) {
     firstChapterHeading.remove();
   }
-  wrapper.append(content);
+  return content;
+}
 
-  const nav = makeNode('div', 'book-chapter-nav');
-  const previous = makeNode('button', 'small-btn', '上一章');
-  previous.type = 'button';
-  previous.disabled = chapterIndex <= 0;
-  previous.addEventListener('click', () => goToBookChapter(chapterIndex - 1));
-  const next = makeNode('button', 'small-btn', '下一章');
-  next.type = 'button';
-  next.disabled = chapterIndex >= total - 1;
-  next.addEventListener('click', () => goToBookChapter(chapterIndex + 1));
-  nav.append(previous, next);
-  wrapper.append(nav);
-  refs.phoneScreen.append(wrapper);
+function bookPageToScrollRatio(page, pageCount) {
+  if (pageCount <= 1) return 0;
+  return Math.min(1, Math.max(0, page / (pageCount - 1)));
+}
+
+function applyBookPagePosition() {
+  const viewport = refs.phoneScreen.querySelector('.book-pages-viewport');
+  const pages = refs.phoneScreen.querySelector('#book-pages');
+  if (!viewport || !pages) return;
+  const width = Math.max(1, viewport.clientWidth);
+  pages.style.transform = `translateX(${-state.bookPage * width}px)`;
+  refreshBookPageIndicator();
+}
+
+function layoutBookPages() {
+  if (state.phoneView !== 'book') return;
+  const book = getBookById(state.bookId);
+  const viewport = refs.phoneScreen.querySelector('.book-pages-viewport');
+  const pages = refs.phoneScreen.querySelector('#book-pages');
+  if (!book || bookReaderMode(book) !== 'paged' || !viewport || !pages) return;
+  const width = Math.max(120, viewport.clientWidth);
+  const height = Math.max(120, viewport.clientHeight);
+  pages.style.width = `${width}px`;
+  pages.style.height = `${height}px`;
+  pages.style.columnWidth = `${width}px`;
+  pages.style.columnGap = '0px';
+  pages.style.columnFill = 'auto';
+  pages.style.transition = 'none';
+  pages.style.transform = 'translateX(0px)';
+  const measuredWidth = pages.scrollWidth;
+  const pageCount = Math.max(1, Math.ceil((measuredWidth - 1) / width));
+  state.bookPageCount = pageCount;
+  const ratio = Math.min(1, Math.max(0, Number(state.bookScroll) || 0));
+  state.bookPage = Math.min(
+    pageCount - 1,
+    Math.max(0, Math.round(ratio * (pageCount - 1))),
+  );
+  applyBookPagePosition();
+  requestAnimationFrame(() => {
+    if (pages.isConnected) pages.style.transition = '';
+  });
+  for (const image of pages.querySelectorAll('img')) {
+    if (image.dataset.bookLayoutAttached) continue;
+    image.dataset.bookLayoutAttached = '1';
+    if (!image.complete) {
+      image.addEventListener('load', () => requestAnimationFrame(layoutBookPages), {
+        once: true,
+      });
+      image.addEventListener('error', () => requestAnimationFrame(layoutBookPages), {
+        once: true,
+      });
+    }
+  }
+}
+
+function turnBookPage(delta) {
+  const book = getBookById(state.bookId);
+  if (!book || bookReaderMode(book) !== 'paged') return;
+  const total = book.chapters.length;
+  const chapter = Math.min(Math.max(Number(state.bookChapter) || 0, 0), total - 1);
+  const pageCount = Math.max(1, state.bookPageCount);
+  const targetPage = state.bookPage + delta;
+  if (targetPage >= 0 && targetPage < pageCount) {
+    state.bookPage = targetPage;
+    const ratio = bookPageToScrollRatio(targetPage, pageCount);
+    state.bookScroll = ratio;
+    book.chapterScroll = ratio;
+    updateBookProgress(book);
+    applyBookPagePosition();
+    refreshBookReaderLabels(book);
+    scheduleBookProgressSave();
+    return;
+  }
+  if (delta > 0) {
+    if (chapter >= total - 1) {
+      showToast('已经是最后一页');
+      return;
+    }
+    goToBookChapter(chapter + 1, { scroll: 0 });
+  } else {
+    if (chapter <= 0) {
+      showToast('已经是第一页');
+      return;
+    }
+    goToBookChapter(chapter - 1, { scroll: 1 });
+  }
+}
+
+function attachBookPageInteractions(container) {
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let suppressClickUntil = 0;
+  container.addEventListener('click', (event) => {
+    if (Date.now() < suppressClickUntil) return;
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && target.closest('a, button, input, textarea, select')) return;
+    const rect = container.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    if (x < rect.width * 0.32) turnBookPage(-1);
+    else if (x > rect.width * 0.68) turnBookPage(1);
+  });
+  container.addEventListener(
+    'touchstart',
+    (event) => {
+      if (event.touches.length !== 1) return;
+      touchStartX = event.touches[0].clientX;
+      touchStartY = event.touches[0].clientY;
+    },
+    { passive: true },
+  );
+  container.addEventListener('touchend', (event) => {
+    const touch = event.changedTouches && event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - touchStartX;
+    const dy = touch.clientY - touchStartY;
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim()) return;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    suppressClickUntil = Date.now() + 360;
+    turnBookPage(dx < 0 ? 1 : -1);
+  });
+}
+
+function renderBookView() {
+  const book = getBookById(state.bookId);
+  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) {
+    state.phoneView = 'books';
+    stopBookReadingClock();
+    renderBooksView();
+    return;
+  }
+  const total = book.chapters.length;
+  const chapterIndex = Math.min(
+    Math.max(Number(state.bookChapter) || 0, 0),
+    total - 1,
+  );
+  state.bookChapter = chapterIndex;
+  book.currentChapter = chapterIndex;
+  if (refs.phoneTitle) refs.phoneTitle.textContent = '';
+  if (refs.phoneAppbarRight) {
+    const settingsButton = makeNode('button', 'small-btn', '设置');
+    settingsButton.id = 'btn-reader-settings';
+    settingsButton.type = 'button';
+    settingsButton.addEventListener('click', openReaderSettings);
+    refs.phoneAppbarRight.append(settingsButton);
+  }
+  const mode = bookReaderMode(book);
+  const font = bookReaderFont(book);
+  const chapter = book.chapters[chapterIndex];
+  refs.phoneScreen.dataset.readerMode = mode;
+  const fontClass = font === 'songti' ? ' reading-font-songti' : '';
+  refs.phoneScreen.scrollTop = 0;
+
+  if (mode === 'paged') {
+    const paged = makeNode('div', `book-paged${fontClass}`);
+    const viewport = makeNode('div', 'book-pages-viewport');
+    const pages = makeNode('div', 'book-pages');
+    pages.id = 'book-pages';
+    pages.append(
+      makeBookChapterHeading(book, chapterIndex, chapter, total),
+      makeBookChapterArticle(chapter),
+    );
+    viewport.append(pages);
+    paged.append(viewport, makeNode('div', 'book-page-number', '1 / 1'));
+    const pageNumber = paged.querySelector('.book-page-number');
+    if (pageNumber) pageNumber.id = 'book-page-number';
+    attachBookPageInteractions(paged);
+    refs.phoneScreen.append(paged);
+  } else {
+    const wrapper = makeNode('div', `book-reader${fontClass}`);
+    wrapper.append(
+      makeBookChapterHeading(book, chapterIndex, chapter, total),
+      makeBookChapterArticle(chapter),
+    );
+    const nav = makeNode('div', 'book-chapter-nav');
+    const previous = makeNode('button', 'small-btn', '上一章');
+    previous.type = 'button';
+    previous.disabled = chapterIndex <= 0;
+    previous.addEventListener('click', () => goToBookChapter(chapterIndex - 1));
+    const next = makeNode('button', 'small-btn', '下一章');
+    next.type = 'button';
+    next.disabled = chapterIndex >= total - 1;
+    next.addEventListener('click', () => goToBookChapter(chapterIndex + 1));
+    nav.append(previous, next);
+    wrapper.append(nav);
+    refs.phoneScreen.append(wrapper);
+  }
   updateBookNotesButton(book.id);
   updateBookReaderProgress(book);
+  startBookReadingClock();
 
-  const targetScroll = Math.min(1, Math.max(0, Number(state.bookScroll) || 0));
-  requestAnimationFrame(() => {
-    if (state.phoneView !== 'book' || state.bookId !== book.id) return;
-    const screen = refs.phoneScreen;
-    const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
-    screen.scrollTop = Math.round(targetScroll * maxScroll);
-  });
+  if (mode === 'paged') {
+    requestAnimationFrame(() => {
+      if (state.phoneView !== 'book' || state.bookId !== book.id) return;
+      layoutBookPages();
+      window.setTimeout(() => {
+        if (state.phoneView === 'book' && state.bookId === book.id) layoutBookPages();
+      }, 80);
+    });
+  } else {
+    const targetScroll = Math.min(1, Math.max(0, Number(state.bookScroll) || 0));
+    requestAnimationFrame(() => {
+      if (state.phoneView !== 'book' || state.bookId !== book.id) return;
+      const screen = refs.phoneScreen;
+      const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
+      screen.scrollTop = Math.round(targetScroll * maxScroll);
+    });
+  }
 }
 
 function renderBookNotesView() {
@@ -4080,6 +4361,63 @@ function renderBookTocView() {
     wrapper.append(item);
   }
   refs.phoneScreen.append(wrapper);
+}
+
+function updateReaderSettingsUI(book) {
+  if (!refs.dialogReaderSettings || !book) return;
+  const mode = bookReaderMode(book);
+  const font = bookReaderFont(book);
+  for (const button of refs.dialogReaderSettings.querySelectorAll('[data-reader-mode]')) {
+    const active = button.getAttribute('data-reader-mode') === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  for (const button of refs.dialogReaderSettings.querySelectorAll('[data-reader-font]')) {
+    const active = button.getAttribute('data-reader-font') === font;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (refs.readerSettingsTime) {
+    refs.readerSettingsTime.textContent = `本书已读 ${bookReadingTimeText(book)}`;
+  }
+  if (refs.readerSettingsNote) {
+    refs.readerSettingsNote.textContent =
+      mode === 'paged'
+        ? '翻页时可以点屏幕左侧或右侧翻页，也可以左右滑动。'
+        : '上下滑动模式按章节滚动；切换成翻页后会显示页码。';
+  }
+}
+
+function openReaderSettings() {
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  updateReaderSettingsUI(book);
+  if (refs.dialogReaderSettings && !refs.dialogReaderSettings.open) {
+    refs.dialogReaderSettings.showModal();
+  }
+}
+
+async function applyReaderSetting(kind, value) {
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  if (kind === 'mode') {
+    book.readerMode = value === 'paged' ? 'paged' : 'scroll';
+  } else if (kind === 'font') {
+    book.readerFont = value === 'songti' ? 'songti' : 'system';
+  } else {
+    return;
+  }
+  state.bookScroll = Math.min(1, Math.max(0, Number(book.chapterScroll) || 0));
+  try {
+    await putBook(book);
+  } catch (error) {
+    console.error('Could not save reader setting', error);
+    showToast('阅读设置没存下，稍后再试');
+  }
+  if (refs.dialogReaderSettings && refs.dialogReaderSettings.open) {
+    refs.dialogReaderSettings.close();
+  }
+  if (state.phoneView === 'book') renderPhone();
 }
 
 function openBookNoteDialog() {
@@ -5904,12 +6242,41 @@ function bindEvents() {
       renderPhone();
     });
   }
+  if (refs.btnReaderSettingsClose) {
+    refs.btnReaderSettingsClose.addEventListener('click', () => {
+      if (refs.dialogReaderSettings && refs.dialogReaderSettings.open) {
+        refs.dialogReaderSettings.close();
+      }
+    });
+  }
+  if (refs.dialogReaderSettings) {
+    refs.dialogReaderSettings.addEventListener('click', (event) => {
+      if (event.target === refs.dialogReaderSettings) {
+        refs.dialogReaderSettings.close();
+        return;
+      }
+      const option = event.target.closest('[data-reader-mode], [data-reader-font]');
+      if (!option) return;
+      if (option.hasAttribute('data-reader-mode')) {
+        void applyReaderSetting('mode', option.getAttribute('data-reader-mode'));
+      } else {
+        void applyReaderSetting('font', option.getAttribute('data-reader-font'));
+      }
+    });
+  }
   refs.phoneScreen.addEventListener('scroll', handleBookScroll);
   document.addEventListener('selectionchange', handleBookSelectionChange);
   refs.btnSettings.addEventListener('click', () => openSettings());
   refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
   refs.btnStop.addEventListener('click', stopGeneration);
+  window.addEventListener('resize', () => {
+    if (state.phoneView !== 'book') return;
+    const book = getBookById(state.bookId);
+    if (book && bookReaderMode(book) === 'paged') {
+      requestAnimationFrame(layoutBookPages);
+    }
+  });
 
   refs.input.addEventListener('input', () => {
     autoGrowInput();
@@ -6073,6 +6440,7 @@ function bindEvents() {
   refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
   refs.dialogPhone.addEventListener('close', () => {
     if (state.phoneView === 'book') flushBookProgress();
+    stopBookReadingClock();
     document.body.classList.remove('phone-open');
     state.phoneView = 'home';
     state.momentSearch = '';

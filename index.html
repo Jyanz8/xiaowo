@@ -586,6 +586,49 @@
       </div>
     </dialog>
 
+    <dialog
+      class="reader-settings-dialog"
+      id="dialog-reader-settings"
+      aria-labelledby="reader-settings-title"
+    >
+      <div class="reader-settings-sheet">
+        <div class="reader-settings-handle" aria-hidden="true"></div>
+        <div class="reader-settings-head">
+          <div class="reader-settings-title" id="reader-settings-title">阅读设置</div>
+          <button class="small-btn" id="btn-reader-settings-close" type="button">完成</button>
+        </div>
+        <div class="reader-settings-group">
+          <div class="reader-settings-label">翻页方式</div>
+          <div class="reader-settings-options" role="group" aria-label="翻页方式">
+            <button class="reader-setting-option" data-reader-mode="scroll" type="button">
+              上下滑动
+            </button>
+            <button class="reader-setting-option" data-reader-mode="paged" type="button">
+              左右翻页
+            </button>
+          </div>
+        </div>
+        <div class="reader-settings-group">
+          <div class="reader-settings-label">字体</div>
+          <div class="reader-settings-options" role="group" aria-label="阅读字体">
+            <button class="reader-setting-option" data-reader-font="system" type="button">
+              跟随系统
+            </button>
+            <button class="reader-setting-option" data-reader-font="songti" type="button">
+              宋体
+            </button>
+          </div>
+        </div>
+        <div class="reader-settings-stat">
+          <span>阅读时长</span>
+          <span id="reader-settings-time">本书已读 0 分钟</span>
+        </div>
+        <p class="reader-settings-note" id="reader-settings-note">
+          翻页时可以点屏幕左侧或右侧翻页；上下滑动模式按章节滚动。
+        </p>
+      </div>
+    </dialog>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <noscript>
