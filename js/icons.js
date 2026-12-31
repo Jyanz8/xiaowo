@@ -29,6 +29,9 @@ export const ICONS = {
   hourglass: wrap(
     '<path d="M6 3.5h12M6 20.5h12M7 3.5c0 4 5 5.5 5 8.5s-5 4.5-5 8.5M17 3.5c0 4-5 5.5-5 8.5s5 4.5 5 8.5"/>',
   ),
+  book: wrap(
+    '<path d="M3.5 5.5c2.8-.8 5.5-.3 8.5 1.5v12c-3-1.8-5.7-2.3-8.5-1.5z"/><path d="M20.5 5.5c-2.8-.8-5.5-.3-8.5 1.5v12c3-1.8 5.7-2.3 8.5-1.5z"/>',
+  ),
   back: wrap('<path d="M15 5l-7 7 7 7"/>'),
   close: wrap('<path d="M6 6l12 12M18 6L6 18"/>'),
   attach: wrap(

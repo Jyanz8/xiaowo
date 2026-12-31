@@ -86,6 +86,7 @@
         </div>
         <input type="file" id="input-attachments" multiple hidden />
         <input type="file" id="input-moment-images" multiple hidden />
+        <input type="file" id="input-book-file" accept=".epub,application/epub+zip" hidden />
       </footer>
     </div>
 
@@ -542,6 +543,24 @@
       <img class="image-viewer-img" id="image-viewer-img" alt="" />
     </dialog>
 
+    <dialog class="mini-dialog" id="dialog-book-note" aria-labelledby="book-note-title">
+      <div class="mini-inner">
+        <div class="mini-title" id="book-note-title">记一条想法</div>
+        <blockquote class="book-note-excerpt" id="book-note-excerpt" hidden></blockquote>
+        <textarea
+          class="text-input book-note-input"
+          id="book-note-content"
+          rows="4"
+          maxlength="2000"
+          placeholder="想到了什么？"
+        ></textarea>
+        <div class="mini-actions">
+          <button class="ghost-btn" type="button" data-close-dialog>取消</button>
+          <button class="primary-btn" id="btn-book-note-save" type="button">记下</button>
+        </div>
+      </div>
+    </dialog>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
     <noscript>
@@ -550,6 +569,7 @@
 
     <script src="./vendor/marked.umd.js"></script>
     <script src="./vendor/purify.min.js"></script>
+    <script src="./vendor/jszip.min.js"></script>
     <script type="module" src="./js/app.js"></script>
   </body>
 </html>

@@ -16,6 +16,8 @@ import {
   commitMemoryDigest,
   createBackup,
   getAllAnchors,
+  getAllBookNotes,
+  getAllBooks,
   getAllConversations,
   getAllCountdowns,
   getAllMoments,
@@ -27,6 +29,8 @@ import {
   loadSettings,
   parseBackup,
   putAnchor,
+  putBook,
+  putBookNote,
   putConversation,
   putCountdown,
   putMoment,
@@ -34,6 +38,8 @@ import {
   putPeriod,
   putSummary,
   removeAnchor,
+  removeBook,
+  removeBookNote,
   removeCountdown,
   removeConversation,
   removeMoment,
@@ -67,6 +73,7 @@ import {
 } from './attachments.js';
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
+import { bookChapterTitle, bookProgressPercent, parseEpubFile } from './reading.js';
 import {
   buildActionCheckPrompt,
   buildAssistantActionTools,
@@ -184,6 +191,7 @@ const refs = {
   btnAttach: $('#btn-attach'),
   inputAttachments: $('#input-attachments'),
   inputMomentImages: $('#input-moment-images'),
+  inputBookFile: $('#input-book-file'),
   attachmentTray: $('#attachment-tray'),
   btnSend: $('#btn-send'),
   btnStop: $('#btn-stop'),
@@ -275,6 +283,10 @@ const refs = {
   sourceList: $('#source-list'),
   dialogImage: $('#dialog-image'),
   imageViewerImg: $('#image-viewer-img'),
+  dialogBookNote: $('#dialog-book-note'),
+  bookNoteExcerpt: $('#book-note-excerpt'),
+  bookNoteContent: $('#book-note-content'),
+  btnBookNoteSave: $('#btn-book-note-save'),
   dialogPhone: $('#dialog-phone'),
   phoneDisplay: $('.phone-display'),
   phoneScreen: $('#phone-screen'),
@@ -319,6 +331,14 @@ const state = {
   phoneCountdownDraftTime: '',
   phoneCountdownDraftTitle: '',
   phoneCountdownDraftPinned: false,
+  books: [],
+  bookNotes: [],
+  bookId: '',
+  bookChapter: 0,
+  bookScroll: 0,
+  bookSelection: '',
+  bookProgressTimer: null,
+  bookImportBusy: false,
   momentCommentDrafts: {},
   momentSearchOpen: false,
   momentDraft: '',
@@ -1254,6 +1274,9 @@ function applyAppearance() {
   set('--theme-accent-soft', accentSoft);
   set('--theme-accent-wash', accentWash);
   set('--theme-accent-ink', readableInk(accent, '#3e3430', '#fffaf4'));
+  set('--theme-focus-border', mixHexColors(accent, appBackground, 0.42));
+  set('--theme-focus-glow', hexToRgba(accent, 0.16));
+  set('--theme-focus-halo', hexToRgba(accent, 0.1));
   set('--theme-user-bubble', userBubble);
   set('--theme-user-bubble-ink', readableInk(userBubble, '#3d2d28', '#fffaf4'));
   set('--theme-ai-bubble', aiBubble);
@@ -2188,6 +2211,7 @@ const PHONE_APPS = [
   { id: 'moments', label: '朋友圈', icon: 'moments' },
   { id: 'calendar', label: '日历', icon: 'calendar' },
   { id: 'countdowns', label: '倒计时', icon: 'hourglass' },
+  { id: 'books', label: '读书', icon: 'book' },
 ];
 
 function openPhone() {
@@ -2230,6 +2254,9 @@ function renderPhone() {
     compose: '发表',
     calendar: '日历',
     countdowns: '倒计时',
+    books: '读书',
+    book: '读书',
+    bookNotes: '本书想法',
   };
   if (!titles[state.phoneView]) state.phoneView = 'home';
   updatePhoneStatusTime();
@@ -2246,6 +2273,12 @@ function renderPhone() {
     renderCalendarView();
   } else if (state.phoneView === 'countdowns') {
     renderCountdownsView();
+  } else if (state.phoneView === 'books') {
+    renderBooksView();
+  } else if (state.phoneView === 'book') {
+    renderBookView();
+  } else if (state.phoneView === 'bookNotes') {
+    renderBookNotesView();
   } else {
     renderPhoneHome();
   }
@@ -2291,6 +2324,9 @@ function compareCountdownsForDisplay(left, right) {
 }
 
 function openPhoneApp(appId) {
+  if (appId === 'books') {
+    state.bookSelection = '';
+  }
   if (appId === 'moments') {
     state.momentSearch = '';
     state.momentSearchOpen = false;
@@ -3549,6 +3585,460 @@ async function deleteCountdownById(id) {
     return;
   }
   state.countdowns = state.countdowns.filter((countdown) => countdown.id !== id);
+  showToast('删掉了');
+  renderPhone();
+}
+
+function getBookById(id) {
+  return state.books.find((book) => book.id === id) || null;
+}
+
+function sortedBooks() {
+  return [...state.books].sort((left, right) =>
+    String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')),
+  );
+}
+
+function bookNotesFor(bookId) {
+  return state.bookNotes
+    .filter((note) => note && note.bookId === bookId)
+    .sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
+}
+
+function bookProgressLabel(book) {
+  const total = Array.isArray(book && book.chapters) ? book.chapters.length : 0;
+  if (!total) return '还没有章节';
+  const chapter = Math.min(Math.max(Number(book.currentChapter) || 0, 0), total - 1);
+  return `已读 ${bookProgressPercent(book)}% · 第 ${chapter + 1}/${total} 章`;
+}
+
+function updateBookProgress(book) {
+  const percent = bookProgressPercent(book);
+  book.progressPercent = percent;
+  book.updatedAt = nowIso();
+  return percent;
+}
+
+function updateBookReaderProgress(book) {
+  if (!book) return;
+  const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
+  const chapter = Math.min(Math.max(Number(state.bookChapter) || 0, 0), Math.max(0, total - 1));
+  const percent = updateBookProgress(book);
+  const text = refs.phoneScreen.querySelector('.book-progress-text');
+  if (text) text.textContent = `已读 ${percent}% · 第 ${chapter + 1}/${total} 章`;
+  const fill = refs.phoneScreen.querySelector('.book-progress-fill');
+  if (fill) fill.style.width = `${percent}%`;
+}
+
+function scheduleBookProgressSave() {
+  if (state.bookProgressTimer) {
+    window.clearTimeout(state.bookProgressTimer);
+  }
+  state.bookProgressTimer = window.setTimeout(() => {
+    state.bookProgressTimer = null;
+    const book = getBookById(state.bookId);
+    if (!book) return;
+    updateBookProgress(book);
+    putBook(book).catch((error) => {
+      console.error('Could not save book progress', error);
+      showToast('阅读进度没存下，稍后再试');
+    });
+  }, 700);
+}
+
+function flushBookProgress() {
+  if (state.bookProgressTimer) {
+    window.clearTimeout(state.bookProgressTimer);
+    state.bookProgressTimer = null;
+  }
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  updateBookProgress(book);
+  putBook(book).catch((error) => {
+    console.error('Could not save book progress', error);
+  });
+}
+
+function handleBookScroll() {
+  if (state.phoneView !== 'book') return;
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  const screen = refs.phoneScreen;
+  const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
+  const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, screen.scrollTop / maxScroll)) : 0;
+  book.chapterScroll = ratio;
+  state.bookScroll = ratio;
+  updateBookReaderProgress(book);
+  scheduleBookProgressSave();
+}
+
+function handleBookSelectionChange() {
+  if (state.phoneView !== 'book') return;
+  const chapter = document.getElementById('book-chapter');
+  const selection = window.getSelection();
+  if (!chapter || !selection || !selection.rangeCount) return;
+  const text = selection.toString().trim();
+  if (!text) return;
+  const anchor = selection.anchorNode;
+  const focus = selection.focusNode;
+  if (anchor && focus && chapter.contains(anchor) && chapter.contains(focus)) {
+    state.bookSelection = text.slice(0, 2000);
+  }
+}
+
+function updateBookNotesButton(bookId) {
+  const button = document.getElementById('btn-book-notes');
+  if (!button) return;
+  button.textContent = `本书想法 · ${bookNotesFor(bookId).length}`;
+}
+
+async function handleBookFileSelection(event) {
+  const fileList = event.target.files ? Array.from(event.target.files) : [];
+  event.target.value = '';
+  const file = fileList[0];
+  if (!file || state.bookImportBusy) return;
+  state.bookImportBusy = true;
+  showToast('正在解析 EPUB，书大一点会慢一些…');
+  try {
+    const parsed = await parseEpubFile(file);
+    const book = {
+      id: newId(),
+      title: parsed.title,
+      author: parsed.author,
+      cover: parsed.cover || '',
+      source: 'epub',
+      chapters: parsed.chapters,
+      currentChapter: 0,
+      chapterScroll: 0,
+      progressPercent: 0,
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    await putBook(book);
+    state.books.push(book);
+    showToast(`《${book.title}》放进书架了`);
+    if (state.phoneView === 'books') renderPhone();
+  } catch (error) {
+    console.error('Could not import EPUB', error);
+    showToast(error && error.message ? error.message : '这本 EPUB 没导进来，换一本试试');
+  } finally {
+    state.bookImportBusy = false;
+  }
+}
+
+function openBook(bookId) {
+  const book = getBookById(bookId);
+  if (!book) return;
+  if (!Array.isArray(book.chapters) || !book.chapters.length) {
+    showToast('这本书的正文不在本地了，重新导入一次 EPUB');
+    return;
+  }
+  flushBookProgress();
+  state.bookId = book.id;
+  state.bookChapter = Math.min(
+    Math.max(Number(book.currentChapter) || 0, 0),
+    book.chapters.length - 1,
+  );
+  state.bookScroll = Math.min(1, Math.max(0, Number(book.chapterScroll) || 0));
+  state.bookSelection = '';
+  state.phoneView = 'book';
+  renderPhone();
+}
+
+function goToBookChapter(index) {
+  const book = getBookById(state.bookId);
+  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) return;
+  const target = Math.min(Math.max(Number(index) || 0, 0), book.chapters.length - 1);
+  flushBookProgress();
+  book.currentChapter = target;
+  book.chapterScroll = 0;
+  state.bookChapter = target;
+  state.bookScroll = 0;
+  state.bookSelection = '';
+  updateBookProgress(book);
+  putBook(book).catch((error) => {
+    console.error('Could not save book chapter', error);
+  });
+  renderPhone();
+}
+
+function renderBooksView() {
+  const screen = refs.phoneScreen;
+  if (refs.phoneAppbarRight) {
+    const importButton = makeNode('button', 'small-btn', '导入');
+    importButton.id = 'btn-import-book';
+    importButton.type = 'button';
+    importButton.addEventListener('click', () => {
+      if (!state.bookImportBusy) refs.inputBookFile.click();
+    });
+    refs.phoneAppbarRight.append(importButton);
+  }
+  const books = sortedBooks();
+  const wrapper = makeNode('div', 'book-shelf');
+  if (!books.length) {
+    wrapper.append(phoneEmpty('书架还是空的。导入一本 EPUB，先和它一起读起来。'));
+    const emptyImport = makeNode('button', 'primary-btn book-empty-import', '导入 EPUB');
+    emptyImport.type = 'button';
+    emptyImport.addEventListener('click', () => refs.inputBookFile.click());
+    wrapper.append(emptyImport);
+    screen.append(wrapper);
+    return;
+  }
+  for (const book of books) {
+    const card = makeNode('article', 'book-card');
+    const openButton = makeNode('button', 'book-card-open');
+    openButton.type = 'button';
+    openButton.setAttribute('aria-label', `打开《${book.title}》`);
+    const cover = makeNode('span', 'book-cover');
+    if (book.cover) {
+      const image = document.createElement('img');
+      image.src = book.cover;
+      image.alt = '';
+      image.draggable = false;
+      cover.append(image);
+    } else {
+      cover.append(
+        makeNode('span', 'book-cover-fallback', (Array.from(book.title || '书')[0] || '书').toString()),
+      );
+    }
+    const info = makeNode('span', 'book-card-info');
+    info.append(
+      makeNode('span', 'book-card-title', book.title || '没有名字的书'),
+      makeNode('span', 'book-card-author', book.author || '未知作者'),
+      makeNode('span', 'book-card-progress', bookProgressLabel(book)),
+    );
+    const track = makeNode('span', 'book-progress-track');
+    const fill = makeNode('span', 'book-progress-fill');
+    fill.style.width = `${bookProgressPercent(book)}%`;
+    track.append(fill);
+    info.append(track);
+    openButton.append(cover, info);
+    openButton.addEventListener('click', () => openBook(book.id));
+    const deleteButton = makeNode('button', 'book-delete', '删除');
+    deleteButton.type = 'button';
+    deleteButton.addEventListener('click', () => deleteBook(book.id));
+    card.append(openButton, deleteButton);
+    wrapper.append(card);
+  }
+  screen.append(wrapper);
+}
+
+function renderBookView() {
+  const book = getBookById(state.bookId);
+  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) {
+    state.phoneView = 'books';
+    renderBooksView();
+    return;
+  }
+  const total = book.chapters.length;
+  const chapterIndex = Math.min(
+    Math.max(Number(state.bookChapter) || 0, 0),
+    total - 1,
+  );
+  state.bookChapter = chapterIndex;
+  book.currentChapter = chapterIndex;
+  if (refs.phoneTitle) refs.phoneTitle.textContent = book.title || '读书';
+  const wrapper = makeNode('div', 'book-reader');
+  const toolbar = makeNode('div', 'book-reader-toolbar');
+  const progressText = makeNode('span', 'book-progress-text', bookProgressLabel(book));
+  const noteButton = makeNode('button', 'small-btn', '记想法');
+  noteButton.type = 'button';
+  noteButton.id = 'btn-book-note';
+  noteButton.addEventListener('click', openBookNoteDialog);
+  const notesButton = makeNode('button', 'small-btn', '本书想法 · 0');
+  notesButton.type = 'button';
+  notesButton.id = 'btn-book-notes';
+  notesButton.addEventListener('click', () => {
+    flushBookProgress();
+    state.phoneView = 'bookNotes';
+    renderPhone();
+  });
+  toolbar.append(progressText, noteButton, notesButton);
+  const track = makeNode('div', 'book-progress-track');
+  const fill = makeNode('div', 'book-progress-fill');
+  fill.style.width = `${bookProgressPercent(book)}%`;
+  track.append(fill);
+  wrapper.append(toolbar, track);
+
+  const chapter = book.chapters[chapterIndex];
+  const heading = makeNode('div', 'book-chapter-head');
+  heading.append(
+    makeNode('div', 'book-chapter-kicker', `${book.author || '未知作者'} · 第 ${chapterIndex + 1} / ${total} 章`),
+    makeNode('h2', 'book-chapter-title', chapter.title || `第 ${chapterIndex + 1} 节`),
+  );
+  wrapper.append(heading);
+  const content = makeNode('article', 'book-chapter');
+  content.id = 'book-chapter';
+  content.innerHTML = chapter.html || '';
+  const firstChapterHeading = content.querySelector('h1, h2, h3, h4');
+  if (
+    firstChapterHeading &&
+    collapseWhitespace(firstChapterHeading.textContent) === collapseWhitespace(chapter.title || '')
+  ) {
+    firstChapterHeading.remove();
+  }
+  wrapper.append(content);
+
+  const nav = makeNode('div', 'book-chapter-nav');
+  const previous = makeNode('button', 'small-btn', '上一章');
+  previous.type = 'button';
+  previous.disabled = chapterIndex <= 0;
+  previous.addEventListener('click', () => goToBookChapter(chapterIndex - 1));
+  const next = makeNode('button', 'small-btn', '下一章');
+  next.type = 'button';
+  next.disabled = chapterIndex >= total - 1;
+  next.addEventListener('click', () => goToBookChapter(chapterIndex + 1));
+  nav.append(previous, next);
+  wrapper.append(nav);
+  refs.phoneScreen.append(wrapper);
+  updateBookNotesButton(book.id);
+
+  const targetScroll = Math.min(1, Math.max(0, Number(state.bookScroll) || 0));
+  requestAnimationFrame(() => {
+    if (state.phoneView !== 'book' || state.bookId !== book.id) return;
+    const screen = refs.phoneScreen;
+    const maxScroll = Math.max(0, screen.scrollHeight - screen.clientHeight);
+    screen.scrollTop = Math.round(targetScroll * maxScroll);
+  });
+}
+
+function renderBookNotesView() {
+  const book = getBookById(state.bookId);
+  if (!book) {
+    state.phoneView = 'books';
+    renderBooksView();
+    return;
+  }
+  if (refs.phoneAppbarRight) {
+    const backButton = makeNode('button', 'small-btn', '继续读');
+    backButton.type = 'button';
+    backButton.addEventListener('click', () => {
+      state.phoneView = 'book';
+      renderPhone();
+    });
+    refs.phoneAppbarRight.append(backButton);
+  }
+  const notes = bookNotesFor(book.id);
+  const wrapper = makeNode('div', 'book-notes');
+  if (!notes.length) {
+    wrapper.append(phoneEmpty('这本书还没有想法。读的时候选中一句话，点“记想法”就行。'));
+  } else {
+    for (const note of notes) {
+      const card = makeNode('article', 'book-note');
+      const meta = makeNode(
+        'div',
+        'book-note-meta',
+        `${note.author === 'assistant' ? '它' : '你'} · ${note.chapterTitle || '未命名章节'} · ${formatDateOnly(note.createdAt) || ''}`,
+      );
+      card.append(meta);
+      if (note.excerpt) {
+        const quote = makeNode('blockquote', 'book-note-quote', `“${note.excerpt}”`);
+        card.append(quote);
+      }
+      if (note.content) card.append(makeNode('div', 'book-note-body', note.content));
+      const remove = makeNode('button', 'small-btn memory-delete', '删除');
+      remove.type = 'button';
+      remove.addEventListener('click', () => deleteBookNote(note.id));
+      card.append(remove);
+      wrapper.append(card);
+    }
+  }
+  refs.phoneScreen.append(wrapper);
+}
+
+function openBookNoteDialog() {
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  const excerpt = (state.bookSelection || '').trim().slice(0, 2000);
+  refs.bookNoteExcerpt.textContent = excerpt ? `“${excerpt}”` : '';
+  refs.bookNoteExcerpt.hidden = !excerpt;
+  refs.bookNoteContent.value = '';
+  if (refs.dialogBookNote && !refs.dialogBookNote.open) refs.dialogBookNote.showModal();
+  requestAnimationFrame(() => refs.bookNoteContent.focus());
+}
+
+async function saveBookNoteFromDialog() {
+  const book = getBookById(state.bookId);
+  if (!book) return;
+  const content = refs.bookNoteContent.value.trim();
+  const excerpt = (state.bookSelection || '').trim().slice(0, 2000);
+  if (!content && !excerpt) {
+    showToast('先选中一句，或者写点想法');
+    return;
+  }
+  const chapterTitle = bookChapterTitle(book, state.bookChapter);
+  const note = {
+    id: newId(),
+    bookId: book.id,
+    chapterIndex: state.bookChapter,
+    chapterTitle,
+    excerpt,
+    content,
+    author: 'user',
+    createdAt: nowIso(),
+  };
+  try {
+    await putBookNote(note);
+  } catch (error) {
+    console.error('Could not save book note', error);
+    showToast('想法没存下，稍后再试');
+    return;
+  }
+  state.bookNotes.push(note);
+  state.bookSelection = '';
+  if (window.getSelection) window.getSelection()?.removeAllRanges();
+  if (refs.dialogBookNote && refs.dialogBookNote.open) refs.dialogBookNote.close();
+  updateBookNotesButton(book.id);
+  showToast('记下了');
+}
+
+async function deleteBookNote(id) {
+  const note = state.bookNotes.find((item) => item.id === id);
+  if (!note) return;
+  const ok = await askConfirm({
+    title: '删掉这条想法？',
+    message: '这条摘录和想法会一起删掉。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeBookNote(id);
+  } catch (error) {
+    console.error('Could not delete book note', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.bookNotes = state.bookNotes.filter((item) => item.id !== id);
+  renderPhone();
+}
+
+async function deleteBook(bookId) {
+  const book = getBookById(bookId);
+  if (!book) return;
+  const ok = await askConfirm({
+    title: '从书架删掉？',
+    message: `《${book.title}》和它下面的想法会一起删掉。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await removeBook(bookId);
+    const notes = state.bookNotes.filter((note) => note.bookId === bookId);
+    for (const note of notes) await removeBookNote(note.id);
+  } catch (error) {
+    console.error('Could not delete book', error);
+    showToast('没删掉，稍后再试');
+    return;
+  }
+  state.books = state.books.filter((item) => item.id !== bookId);
+  state.bookNotes = state.bookNotes.filter((note) => note.bookId !== bookId);
+  if (state.bookId === bookId) {
+    state.bookId = '';
+    state.bookChapter = 0;
+    state.bookScroll = 0;
+  }
   showToast('删掉了');
   renderPhone();
 }
@@ -5067,7 +5557,16 @@ function bindEvents() {
   refs.btnMemory.addEventListener('click', () => openMemory());
   refs.btnPhone.addEventListener('click', () => openPhone());
   refs.btnPhoneBack.addEventListener('click', () => {
-    state.phoneView = state.phoneView === 'compose' ? 'moments' : 'home';
+    if (state.phoneView === 'book') {
+      flushBookProgress();
+      state.phoneView = 'books';
+    } else if (state.phoneView === 'bookNotes') {
+      state.phoneView = 'book';
+    } else if (state.phoneView === 'compose') {
+      state.phoneView = 'moments';
+    } else {
+      state.phoneView = 'home';
+    }
     renderPhone();
   });
   refs.btnAttach.addEventListener('click', () => pickChatAttachments('all'));
@@ -5075,6 +5574,14 @@ function bindEvents() {
   if (refs.inputMomentImages) {
     refs.inputMomentImages.addEventListener('change', handleMomentImageSelection);
   }
+  if (refs.inputBookFile) {
+    refs.inputBookFile.addEventListener('change', handleBookFileSelection);
+  }
+  if (refs.btnBookNoteSave) {
+    refs.btnBookNoteSave.addEventListener('click', saveBookNoteFromDialog);
+  }
+  refs.phoneScreen.addEventListener('scroll', handleBookScroll);
+  document.addEventListener('selectionchange', handleBookSelectionChange);
   refs.btnSettings.addEventListener('click', () => openSettings());
   refs.btnOpenMemory.addEventListener('click', openMemoryFromSettings);
   refs.btnSend.addEventListener('click', sendMessage);
@@ -5241,6 +5748,7 @@ function bindEvents() {
   refs.dialogSettings.addEventListener('close', handleSettingsClosed);
   refs.dialogMemory.addEventListener('close', flushMemoryDocSave);
   refs.dialogPhone.addEventListener('close', () => {
+    if (state.phoneView === 'book') flushBookProgress();
     document.body.classList.remove('phone-open');
     state.phoneView = 'home';
     state.momentSearch = '';
@@ -5250,6 +5758,11 @@ function bindEvents() {
     phoneClosingFromHistory = false;
     if (shouldLeaveHistory) history.back();
   });
+  if (refs.dialogBookNote) {
+    refs.dialogBookNote.addEventListener('close', () => {
+      state.bookSelection = '';
+    });
+  }
   refs.dialogEditText.addEventListener('close', () => {
     if (editTextResolver) {
       const finish = editTextResolver;
@@ -5284,6 +5797,7 @@ function bindEvents() {
     refs.dialogEditText,
     refs.dialogEditMessage,
     refs.dialogSource,
+    refs.dialogBookNote,
   ]) {
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) dialog.close();
@@ -5383,6 +5897,15 @@ async function init() {
     console.error('Could not read little phone data', error);
     phoneLoadFailed = true;
   }
+  let booksLoadFailed = false;
+  try {
+    const [books, bookNotes] = await Promise.all([getAllBooks(), getAllBookNotes()]);
+    state.books = books;
+    state.bookNotes = bookNotes;
+  } catch (error) {
+    console.error('Could not read books', error);
+    booksLoadFailed = true;
+  }
   sortConversations();
   chooseInitialConversation();
   updateHeader();
@@ -5401,6 +5924,7 @@ async function init() {
   if (loadFailed) showToast('读不出旧记录，试试刷新或换 Chrome 打开');
   if (memoryLoadFailed) showToast('记忆读不出来，刷新再试试');
   if (phoneLoadFailed) showToast('小手机里的数据读不出来，刷新再试试');
+  if (booksLoadFailed) showToast('读书数据读不出来，刷新再试试');
   if (!phoneLoadFailed) {
     window.setTimeout(() => resumePendingMomentReplies(), 1200);
   }

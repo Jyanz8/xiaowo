@@ -21,7 +21,7 @@ import { attachmentPreviewLabel } from './attachments.js';
 import { isDateOnly, isTimeOnly, isValidIsoDate, newId, nowIso } from './util.js';
 
 const DB_NAME = 'xiaowo';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const CONVERSATION_STORE = 'conversations';
 const ANCHOR_STORE = 'anchors';
 const NOTE_STORE = 'notes';
@@ -29,6 +29,8 @@ const SUMMARY_STORE = 'summaries';
 const MOMENT_STORE = 'moments';
 const PERIOD_STORE = 'periods';
 const COUNTDOWN_STORE = 'countdowns';
+const BOOK_STORE = 'books';
+const BOOK_NOTE_STORE = 'bookNotes';
 const ALL_STORES = [
   CONVERSATION_STORE,
   ANCHOR_STORE,
@@ -37,6 +39,8 @@ const ALL_STORES = [
   MOMENT_STORE,
   PERIOD_STORE,
   COUNTDOWN_STORE,
+  BOOK_STORE,
+  BOOK_NOTE_STORE,
 ];
 
 let dbPromise = null;
@@ -204,6 +208,30 @@ export async function putCountdown(countdown) {
 
 export async function removeCountdown(id) {
   return deleteFromStore(COUNTDOWN_STORE, id);
+}
+
+export async function getAllBooks() {
+  return getAllFromStore(BOOK_STORE);
+}
+
+export async function putBook(book) {
+  return putIntoStore(BOOK_STORE, book);
+}
+
+export async function removeBook(id) {
+  return deleteFromStore(BOOK_STORE, id);
+}
+
+export async function getAllBookNotes() {
+  return getAllFromStore(BOOK_NOTE_STORE);
+}
+
+export async function putBookNote(note) {
+  return putIntoStore(BOOK_NOTE_STORE, note);
+}
+
+export async function removeBookNote(id) {
+  return deleteFromStore(BOOK_NOTE_STORE, id);
 }
 
 export async function replaceAllMemory({ anchors = [], notes = [], summaries = [] } = {}) {

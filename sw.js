@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xiaowo-v0.9.0';
+const CACHE_NAME = 'xiaowo-v0.10.0';
 
 const APP_ASSETS = [
   './index.html',
@@ -10,12 +10,14 @@ const APP_ASSETS = [
   './js/config.js',
   './js/memory.js',
   './js/phone.js',
+  './js/reading.js',
   './js/storage.js',
   './js/markdown.js',
   './js/icons.js',
   './js/util.js',
   './vendor/marked.umd.js',
   './vendor/purify.min.js',
+  './vendor/jszip.min.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
