@@ -10,6 +10,7 @@ import {
   MEMORY_SUMMARIES_CHAR_BUDGET,
 } from './config.js';
 import { clampText, collapseWhitespace, formatDateOnly } from './util.js';
+import { bookProgressPercent } from './reading.js';
 
 const STOPWORDS = new Set([
   '我', '你', '他', '她', '它', '们', '的', '了', '吗', '呢', '吧', '啊', '哦', '嗯',
@@ -187,6 +188,14 @@ function formatRetrievedLine(item) {
     const date = memoryDate(item.createdAt);
     return `- [${date}] 朋友圈 · ${roleLabel(item.author)}：${buildSnippet(item.content, item.matchedTokens, 420)}`;
   }
+  if (item.type === 'book') {
+    const date = memoryDate(item.createdAt);
+    return `- [${date}] 读书进度：${buildSnippet(item.content, item.matchedTokens, 420)}`;
+  }
+  if (item.type === 'bookNote') {
+    const date = memoryDate(item.createdAt);
+    return `- [${date}] 书里的一条记录：${buildSnippet(item.content, item.matchedTokens, 420)}`;
+  }
   if (item.type === 'anchor') {
     const date = memoryDate(item.createdAt);
     return `- [${date}] 你钉住的原话（${roleLabel(item.role)}）：“${item.content}”`;
@@ -204,12 +213,46 @@ function formatRetrievedLine(item) {
   return `- [${date}] 对话「${title}」· ${roleLabel(item.role)}：${buildSnippet(item.content, item.matchedTokens)}`;
 }
 
+const READING_QUERY_RE = /(读|书|阅读|章节|摘录|标记|划线|笔记|主角|作者)/;
+
+function buildReadingMemorySection(books, bookNotes, queryText) {
+  if (!READING_QUERY_RE.test(queryText)) return '';
+  const sortedBooks = [...(Array.isArray(books) ? books : [])]
+    .filter((book) => book && book.title && Array.isArray(book.chapters) && book.chapters.length)
+    .sort((a, b) => Date.parse(b.updatedAt || b.createdAt || '') - Date.parse(a.updatedAt || a.createdAt || ''));
+  if (!sortedBooks.length) return '';
+  const bookById = new Map(sortedBooks.map((book) => [book.id, book]));
+  const latest = sortedBooks[0];
+  const total = latest.chapters.length;
+  const chapterIndex = Math.min(Math.max(Number(latest.currentChapter) || 0, 0), total - 1);
+  const chapterTitle = latest.chapters[chapterIndex]?.title || `第 ${chapterIndex + 1} 节`;
+  const lines = [
+    `- 《${latest.title}》${latest.author ? `（${latest.author}）` : ''}：读到第 ${chapterIndex + 1}/${total} 章「${clampText(chapterTitle, 32)}」，已读 ${bookProgressPercent(latest)}%。`,
+  ];
+  const notes = [...(Array.isArray(bookNotes) ? bookNotes : [])]
+    .filter((note) => note && note.content && bookById.has(note.bookId))
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''))
+    .slice(0, 5);
+  for (const note of notes) {
+    const book = bookById.get(note.bookId);
+    const who = note.author === 'assistant' ? '你' : '对方';
+    const kind = note.kind === 'reply' ? '回复' : note.kind === 'mark' ? '标记' : '想法';
+    const excerpt = note.excerpt ? `摘录：“${clampText(note.excerpt, 80)}” ` : '';
+    lines.push(
+      `- [${formatDateOnly(note.createdAt)}] 《${book.title}》· ${who}${kind}：${excerpt}${clampText(note.content, 180)}`,
+    );
+  }
+  return `【最近的读书记录】\n${lines.join('\n')}`;
+}
+
 export function retrieveRelevantMemories({
   conversations = [],
   summaries = [],
   anchors = [],
   notes = [],
   moments = [],
+  books = [],
+  bookNotes = [],
   queryText = '',
   excludeMessageIds = new Set(),
   excludeSummaryIds = new Set(),
@@ -297,6 +340,52 @@ export function retrieveRelevantMemories({
       author: moment.author === 'assistant' ? 'assistant' : 'user',
       createdAt: moment.createdAt || '',
       momentId: moment.id,
+    });
+  }
+
+  const bookById = new Map(
+    (Array.isArray(books) ? books : [])
+      .filter((book) => book && book.id && book.title)
+      .map((book) => [book.id, book]),
+  );
+  for (const book of bookById.values()) {
+    const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
+    if (!total) continue;
+    const chapterIndex = Math.min(
+      Math.max(Number(book.currentChapter) || 0, 0),
+      total - 1,
+    );
+    const chapter = book.chapters[chapterIndex];
+    const chapterTitle = chapter && chapter.title ? chapter.title : `第 ${chapterIndex + 1} 节`;
+    const content = `《${book.title}》${book.author ? `（${book.author}）` : ''}最近在读，也在看，正在读，读到第 ${chapterIndex + 1}/${total} 章「${chapterTitle}」，阅读进度 ${bookProgressPercent(book)}%。`;
+    docs.push({
+      type: 'book',
+      tokens: tokenizeSearch(content),
+      content,
+      createdAt: book.updatedAt || book.createdAt || '',
+      bookId: book.id,
+      bookTitle: book.title,
+    });
+  }
+  for (const note of Array.isArray(bookNotes) ? bookNotes : []) {
+    if (!note || !note.content) continue;
+    const book = bookById.get(note.bookId);
+    if (!book) continue;
+    const authorLabel = note.author === 'assistant' ? 'Char' : '对方';
+    const excerpt = typeof note.excerpt === 'string' && note.excerpt.trim()
+      ? `摘录：${note.excerpt.trim()} `
+      : '';
+    const content = `《${book.title}》第 ${Number(note.chapterIndex) + 1} 章「${note.chapterTitle || ''}」${authorLabel}标记的想法，${excerpt}想法：${note.content}`;
+    docs.push({
+      type: 'bookNote',
+      tokens: tokenizeSearch(content),
+      content,
+      createdAt: note.createdAt || '',
+      author: note.author === 'assistant' ? 'assistant' : 'user',
+      bookId: note.bookId,
+      bookTitle: book.title,
+      noteId: note.id,
+      kind: note.kind || 'note',
     });
   }
 
@@ -394,6 +483,8 @@ export function buildMemoryContext({
   notes = [],
   summaries = [],
   moments = [],
+  books = [],
+  bookNotes = [],
   excludedMessageIds = new Set(),
   excludedSummaryIds = new Set(),
 } = {}) {
@@ -468,12 +559,17 @@ export function buildMemoryContext({
     .map((message) => (message && typeof message.content === 'string' ? message.content : ''))
     .join('\n');
 
+  const readingSection = buildReadingMemorySection(books, bookNotes, queryText);
+  if (readingSection) sections.push(readingSection);
+
   const retrieved = retrieveRelevantMemories({
     conversations,
     summaries,
     anchors: anchors.filter((anchor) => anchor && anchor.text && !includedAnchorIds.has(anchor.id)),
     notes: approvedNotes.filter((note) => !includedNoteIds.has(note.id)),
     moments,
+    books,
+    bookNotes,
     queryText,
     excludeMessageIds: excludedMessageIds,
     excludeSummaryIds: includedSummaryIds,

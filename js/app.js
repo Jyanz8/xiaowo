@@ -57,6 +57,7 @@ import {
   buildPromptMessages,
   chatCompletion,
   createMemoryDigest,
+  parseJsonObject,
   promptUsesAttachmentModel,
   streamChat,
   testConnection,
@@ -73,7 +74,12 @@ import {
 } from './attachments.js';
 import { renderMarkdown } from './markdown.js';
 import { applyIcon } from './icons.js';
-import { bookChapterTitle, bookProgressPercent, parseEpubFile } from './reading.js';
+import {
+  bookChapterPlainText,
+  bookChapterTitle,
+  bookProgressPercent,
+  parseEpubFile,
+} from './reading.js';
 import {
   buildActionCheckPrompt,
   buildAssistantActionTools,
@@ -265,12 +271,15 @@ const refs = {
   memoryAnchorsPanel: $('#memory-panel-anchors'),
   memoryNotesPanel: $('#memory-panel-notes'),
   memorySummariesPanel: $('#memory-panel-summaries'),
+  memoryBooksPanel: $('#memory-panel-books'),
   memoryAnchorList: $('#memory-anchor-list'),
   memoryNoteList: $('#memory-note-list'),
   memorySummaryList: $('#memory-summary-list'),
+  memoryBookList: $('#memory-book-list'),
   memoryAnchorCount: $('#memory-anchor-count'),
   memoryNoteCount: $('#memory-note-count'),
   memorySummaryCount: $('#memory-summary-count'),
+  memoryBookCount: $('#memory-book-count'),
   memoryPendingDot: $('#memory-pending-dot'),
   dialogEditText: $('#dialog-edit-text'),
   editTextTitle: $('#edit-text-title'),
@@ -290,6 +299,12 @@ const refs = {
   dialogPhone: $('#dialog-phone'),
   phoneDisplay: $('.phone-display'),
   phoneScreen: $('#phone-screen'),
+  phoneReaderBar: $('#phone-reader-bar'),
+  phoneReaderProgressFill: $('#phone-reader-progress-fill'),
+  phoneReaderProgressText: $('#phone-reader-progress-text'),
+  btnReaderToc: $('#btn-reader-toc'),
+  btnBookReaderNote: $('#btn-book-note'),
+  btnBookReaderNotes: $('#btn-book-notes'),
   phoneTitle: $('#phone-title'),
   phoneAppbar: $('#phone-appbar'),
   phoneAppbarRight: $('#phone-appbar-right'),
@@ -1649,6 +1664,9 @@ function updateMemoryTabCounts() {
   if (refs.memorySummaryCount) {
     refs.memorySummaryCount.textContent = state.summaries.length ? String(state.summaries.length) : '';
   }
+  if (refs.memoryBookCount) {
+    refs.memoryBookCount.textContent = state.books.length ? String(state.books.length) : '';
+  }
   if (refs.memoryPendingDot) refs.memoryPendingDot.hidden = getPendingNoteCount() === 0;
 }
 
@@ -1774,6 +1792,7 @@ function renderMemoryPage() {
     anchors: refs.memoryAnchorsPanel,
     notes: refs.memoryNotesPanel,
     summaries: refs.memorySummariesPanel,
+    books: refs.memoryBooksPanel,
   };
   for (const [name, panel] of Object.entries(panels)) {
     if (panel) panel.hidden = name !== state.memoryTab;
@@ -1786,7 +1805,9 @@ function renderMemoryPage() {
         ? '搜锚…'
         : state.memoryTab === 'notes'
           ? '搜记忆…'
-          : '搜小结…';
+          : state.memoryTab === 'books'
+            ? '搜书名、进度、想法…'
+            : '搜小结…';
     refs.memorySearch.value = state.memorySearch;
   }
   if (state.memoryTab === 'doc' && refs.memoryDocInput) {
@@ -1803,6 +1824,7 @@ function renderMemoryLists() {
   renderMemoryAnchors(query);
   renderMemoryNotes(query);
   renderMemorySummaries(query);
+  renderMemoryBooks(query);
 }
 
 function renderMemoryAnchors(query) {
@@ -1975,6 +1997,102 @@ function renderMemorySummaries(query) {
         actions,
       }),
     );
+  }
+}
+
+function renderMemoryBooks(query) {
+  if (!refs.memoryBookList) return;
+  refs.memoryBookList.replaceChildren();
+  const books = sortedBooks().filter((book) => {
+    const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
+    const chapter = book.chapters && total
+      ? book.chapters[Math.min(Math.max(Number(book.currentChapter) || 0, 0), total - 1)]
+      : null;
+    return memoryMatchesQuery(
+      query,
+      book.title,
+      book.author,
+      bookProgressPercent(book),
+      chapter && chapter.title,
+      '在读',
+      '书架',
+      '进度',
+      '读书',
+    );
+  });
+  if (books.length) {
+    appendMemorySectionTitle(refs.memoryBookList, '书架和进度', books.length);
+    for (const book of books) {
+      const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
+      const chapterIndex = Math.min(
+        Math.max(Number(book.currentChapter) || 0, 0),
+        Math.max(0, total - 1),
+      );
+      const chapter = book.chapters && total ? book.chapters[chapterIndex] : null;
+      refs.memoryBookList.append(
+        makeMemoryCard({
+          tag: '在读',
+          meta: `${book.author || '未知作者'} · 第 ${chapterIndex + 1}/${total} 章 · 已读 ${bookProgressPercent(book)}%${chapter ? ` · 当前：${clampText(chapter.title || '', 28)}` : ''}`,
+          text: `《${book.title || '没有名字的书'}》`,
+        }),
+      );
+    }
+  }
+  const notes = [...state.bookNotes]
+    .filter((note) => {
+      if (!note) return false;
+      const book = getBookById(note.bookId);
+      if (!book) return false;
+      const authorLabel = note.author === 'assistant'
+        ? note.kind === 'mark'
+          ? 'Char 标记'
+          : 'Char 回复'
+        : '你';
+      return memoryMatchesQuery(
+        query,
+        book.title,
+        book.author,
+        note.chapterTitle,
+        note.excerpt,
+        note.content,
+        authorLabel,
+        note.kind === 'mark' ? '标记' : note.kind === 'reply' ? '回复' : '想法',
+        '摘录',
+        '想法',
+        '读书',
+      );
+    })
+    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+  if (notes.length) {
+    appendMemorySectionTitle(refs.memoryBookList, '摘录、想法和回复', notes.length);
+    for (const note of notes) {
+      const book = getBookById(note.bookId);
+      if (!book) continue;
+      const authorLabel = note.author === 'assistant'
+        ? note.kind === 'mark'
+          ? 'Char 标记'
+          : 'Char 回复'
+        : '你';
+      const text = [
+        note.excerpt ? `“${note.excerpt}”` : '',
+        note.content || '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      refs.memoryBookList.append(
+        makeMemoryCard({
+          tag: authorLabel,
+          meta: `《${book.title}》 · 第 ${(Number(note.chapterIndex) || 0) + 1} 章「${note.chapterTitle || ''}」 · ${formatDateOnly(note.createdAt) || ''}`,
+          text,
+        }),
+      );
+    }
+  }
+  if (!books.length && !notes.length) {
+    const text = query
+      ? '没有找到相关的读书进度或想法。'
+      : '还没有读书记录。小手机里导入 EPUB、读到哪、写的想法和 Char 的回复都会出现在这里。';
+    refs.memoryBookList.append(makeMemoryEmpty(text));
   }
 }
 
@@ -2257,12 +2375,14 @@ function renderPhone() {
     books: '读书',
     book: '读书',
     bookNotes: '本书想法',
+    bookToc: '目录',
   };
   if (!titles[state.phoneView]) state.phoneView = 'home';
   updatePhoneStatusTime();
   if (refs.phoneAppbar) refs.phoneAppbar.hidden = state.phoneView === 'home';
   if (refs.phoneTitle) refs.phoneTitle.textContent = titles[state.phoneView];
   if (refs.phoneAppbarRight) refs.phoneAppbarRight.replaceChildren();
+  if (refs.phoneReaderBar) refs.phoneReaderBar.hidden = state.phoneView !== 'book';
   refs.phoneScreen.dataset.view = state.phoneView;
   refs.phoneScreen.replaceChildren();
   if (state.phoneView === 'moments') {
@@ -2279,6 +2399,8 @@ function renderPhone() {
     renderBookView();
   } else if (state.phoneView === 'bookNotes') {
     renderBookNotesView();
+  } else if (state.phoneView === 'bookToc') {
+    renderBookTocView();
   } else {
     renderPhoneHome();
   }
@@ -3602,14 +3724,7 @@ function sortedBooks() {
 function bookNotesFor(bookId) {
   return state.bookNotes
     .filter((note) => note && note.bookId === bookId)
-    .sort((left, right) => String(right.createdAt || '').localeCompare(String(left.createdAt || '')));
-}
-
-function bookProgressLabel(book) {
-  const total = Array.isArray(book && book.chapters) ? book.chapters.length : 0;
-  if (!total) return '还没有章节';
-  const chapter = Math.min(Math.max(Number(book.currentChapter) || 0, 0), total - 1);
-  return `已读 ${bookProgressPercent(book)}% · 第 ${chapter + 1}/${total} 章`;
+    .sort((left, right) => String(left.createdAt || '').localeCompare(String(right.createdAt || '')));
 }
 
 function updateBookProgress(book) {
@@ -3624,10 +3739,11 @@ function updateBookReaderProgress(book) {
   const total = Array.isArray(book.chapters) ? book.chapters.length : 0;
   const chapter = Math.min(Math.max(Number(state.bookChapter) || 0, 0), Math.max(0, total - 1));
   const percent = updateBookProgress(book);
-  const text = refs.phoneScreen.querySelector('.book-progress-text');
-  if (text) text.textContent = `已读 ${percent}% · 第 ${chapter + 1}/${total} 章`;
-  const fill = refs.phoneScreen.querySelector('.book-progress-fill');
-  if (fill) fill.style.width = `${percent}%`;
+  const quote = total ? `${chapter + 1}/${total}` : '0/0';
+  if (refs.phoneReaderProgressText) {
+    refs.phoneReaderProgressText.textContent = `第 ${quote} 章 · 已读 ${percent}%`;
+  }
+  if (refs.phoneReaderProgressFill) refs.phoneReaderProgressFill.style.width = `${percent}%`;
 }
 
 function scheduleBookProgressSave() {
@@ -3687,7 +3803,7 @@ function handleBookSelectionChange() {
 }
 
 function updateBookNotesButton(bookId) {
-  const button = document.getElementById('btn-book-notes');
+  const button = refs.btnBookReaderNotes;
   if (!button) return;
   button.textContent = `本书想法 · ${bookNotesFor(bookId).length}`;
 }
@@ -3755,6 +3871,7 @@ function goToBookChapter(index) {
   state.bookChapter = target;
   state.bookScroll = 0;
   state.bookSelection = '';
+  state.phoneView = 'book';
   updateBookProgress(book);
   putBook(book).catch((error) => {
     console.error('Could not save book chapter', error);
@@ -3776,6 +3893,7 @@ function renderBooksView() {
   const books = sortedBooks();
   const wrapper = makeNode('div', 'book-shelf');
   if (!books.length) {
+    wrapper.classList.add('is-empty');
     wrapper.append(phoneEmpty('书架还是空的。导入一本 EPUB，先和它一起读起来。'));
     const emptyImport = makeNode('button', 'primary-btn book-empty-import', '导入 EPUB');
     emptyImport.type = 'button';
@@ -3805,7 +3923,7 @@ function renderBooksView() {
     info.append(
       makeNode('span', 'book-card-title', book.title || '没有名字的书'),
       makeNode('span', 'book-card-author', book.author || '未知作者'),
-      makeNode('span', 'book-card-progress', bookProgressLabel(book)),
+      makeNode('span', 'book-card-progress', `已读 ${bookProgressPercent(book)}%`),
     );
     const track = makeNode('span', 'book-progress-track');
     const fill = makeNode('span', 'book-progress-fill');
@@ -3814,8 +3932,10 @@ function renderBooksView() {
     info.append(track);
     openButton.append(cover, info);
     openButton.addEventListener('click', () => openBook(book.id));
-    const deleteButton = makeNode('button', 'book-delete', '删除');
+    const deleteButton = makeNode('button', 'book-delete', '×');
     deleteButton.type = 'button';
+    deleteButton.title = '删除这本书';
+    deleteButton.setAttribute('aria-label', '删除这本书');
     deleteButton.addEventListener('click', () => deleteBook(book.id));
     card.append(openButton, deleteButton);
     wrapper.append(card);
@@ -3839,27 +3959,6 @@ function renderBookView() {
   book.currentChapter = chapterIndex;
   if (refs.phoneTitle) refs.phoneTitle.textContent = book.title || '读书';
   const wrapper = makeNode('div', 'book-reader');
-  const toolbar = makeNode('div', 'book-reader-toolbar');
-  const progressText = makeNode('span', 'book-progress-text', bookProgressLabel(book));
-  const noteButton = makeNode('button', 'small-btn', '记想法');
-  noteButton.type = 'button';
-  noteButton.id = 'btn-book-note';
-  noteButton.addEventListener('click', openBookNoteDialog);
-  const notesButton = makeNode('button', 'small-btn', '本书想法 · 0');
-  notesButton.type = 'button';
-  notesButton.id = 'btn-book-notes';
-  notesButton.addEventListener('click', () => {
-    flushBookProgress();
-    state.phoneView = 'bookNotes';
-    renderPhone();
-  });
-  toolbar.append(progressText, noteButton, notesButton);
-  const track = makeNode('div', 'book-progress-track');
-  const fill = makeNode('div', 'book-progress-fill');
-  fill.style.width = `${bookProgressPercent(book)}%`;
-  track.append(fill);
-  wrapper.append(toolbar, track);
-
   const chapter = book.chapters[chapterIndex];
   const heading = makeNode('div', 'book-chapter-head');
   heading.append(
@@ -3892,6 +3991,7 @@ function renderBookView() {
   wrapper.append(nav);
   refs.phoneScreen.append(wrapper);
   updateBookNotesButton(book.id);
+  updateBookReaderProgress(book);
 
   const targetScroll = Math.min(1, Math.max(0, Number(state.bookScroll) || 0));
   requestAnimationFrame(() => {
@@ -3924,11 +4024,21 @@ function renderBookNotesView() {
     wrapper.append(phoneEmpty('这本书还没有想法。读的时候选中一句话，点“记想法”就行。'));
   } else {
     for (const note of notes) {
-      const card = makeNode('article', 'book-note');
+      const isAssistant = note.author === 'assistant';
+      const isReply = note.kind === 'reply';
+      const card = makeNode(
+        'article',
+        `book-note${isAssistant ? ' is-assistant' : ''}${isReply ? ' is-reply' : ''}`,
+      );
+      const authorLabel = isAssistant
+        ? note.kind === 'mark'
+          ? 'Char 的标记'
+          : 'Char 回复'
+        : '你';
       const meta = makeNode(
         'div',
         'book-note-meta',
-        `${note.author === 'assistant' ? '它' : '你'} · ${note.chapterTitle || '未命名章节'} · ${formatDateOnly(note.createdAt) || ''}`,
+        `${authorLabel} · ${note.chapterTitle || '未命名章节'} · ${formatDateOnly(note.createdAt) || ''}`,
       );
       card.append(meta);
       if (note.excerpt) {
@@ -3942,6 +4052,32 @@ function renderBookNotesView() {
       card.append(remove);
       wrapper.append(card);
     }
+  }
+  refs.phoneScreen.append(wrapper);
+}
+
+function renderBookTocView() {
+  const book = getBookById(state.bookId);
+  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) {
+    state.phoneView = 'books';
+    renderBooksView();
+    return;
+  }
+  const current = Math.min(
+    Math.max(Number(state.bookChapter) || 0, 0),
+    book.chapters.length - 1,
+  );
+  const wrapper = makeNode('div', 'book-toc');
+  for (let index = 0; index < book.chapters.length; index += 1) {
+    const chapter = book.chapters[index];
+    const item = makeNode('button', `book-toc-item${index === current ? ' is-current' : ''}`);
+    item.type = 'button';
+    item.append(
+      makeNode('span', 'book-toc-index', String(index + 1)),
+      makeNode('span', 'book-toc-title', chapter.title || `第 ${index + 1} 节`),
+    );
+    item.addEventListener('click', () => goToBookChapter(index));
+    wrapper.append(item);
   }
   refs.phoneScreen.append(wrapper);
 }
@@ -3989,7 +4125,176 @@ async function saveBookNoteFromDialog() {
   if (window.getSelection) window.getSelection()?.removeAllRanges();
   if (refs.dialogBookNote && refs.dialogBookNote.open) refs.dialogBookNote.close();
   updateBookNotesButton(book.id);
-  showToast('记下了');
+  const canReply = Boolean(state.settings.apiKey.trim()) && !state.offline;
+  showToast(canReply ? '记下了，Char 正在看这条想法…' : '记下了');
+  if (canReply) void requestBookNoteReply(note);
+}
+
+async function requestBookNoteReply(userNote) {
+  const apiKey = state.settings.apiKey.trim();
+  if (!apiKey || state.offline) return;
+  if (!state.bookNotes.some((note) => note.id === userNote.id)) return;
+  if (state.bookNotes.some((note) => note.replyTo === userNote.id)) return;
+  const book = getBookById(userNote.bookId);
+  if (!book || !Array.isArray(book.chapters) || !book.chapters.length) return;
+  const chapterIndex = Math.min(
+    Math.max(Number(userNote.chapterIndex) || 0, 0),
+    book.chapters.length - 1,
+  );
+  const chapter = book.chapters[chapterIndex];
+  if (!chapter) return;
+  const chapterTitle = chapter.title || bookChapterTitle(book, chapterIndex);
+  const currentChapter = Math.min(
+    Math.max(Number(book.currentChapter) || 0, 0),
+    book.chapters.length - 1,
+  );
+  const maxFraction =
+    chapterIndex === currentChapter
+      ? Math.max(0, Math.min(1, Number(book.chapterScroll) || 0))
+      : 1;
+  const chapterText = bookChapterPlainText(book, chapterIndex, {
+    maxChars: 18000,
+    focusText: userNote.excerpt || userNote.content,
+    maxFraction,
+  });
+  const name = customName(state.settings.aiName);
+  const persona = typeof state.settings.persona === 'string' ? state.settings.persona.trim() : '';
+  const system = [
+    name ? `你的名字是 ${name}。` : '',
+    persona,
+    '你正在和对方一起读一本书。你和对方保持同一阅读进度；你只能根据下面提供的本章原文和已有的标记来回应，不要假装读过后面的内容。',
+    '请只返回一个 JSON 对象，不要 Markdown 代码块，不要多余解释。',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const previous = bookNotesFor(book.id)
+    .filter((note) => note.id !== userNote.id && note.chapterIndex === chapterIndex)
+    .slice(-6)
+    .map((note) => {
+      const who = note.author === 'assistant' ? '你' : '对方';
+      const quote = note.excerpt ? `摘录：“${note.excerpt}” ` : '';
+      return `- ${who} ${quote}想法：${note.content || '（无）'}`;
+    })
+    .join('\n');
+  const userPrompt = [
+    `书：《${book.title || '没有名字的书'}》${book.author ? `（${book.author}）` : ''}`,
+    `当前进度：第 ${chapterIndex + 1}/${book.chapters.length} 章「${chapterTitle}」，约 ${bookProgressPercent(book)}%。`,
+    `对方标记的原文：${userNote.excerpt ? `“${userNote.excerpt}”` : '（没有选原文）'}`,
+    `对方的想法：${userNote.content || '（只摘了原文，没有写想法）'}`,
+    previous ? `这一章里已有的标记：\n${previous}` : '',
+    `你已经和对方同步读到的本章原文（只包含你们已经读到的部分，可能被截断；不要假装读到后面）：\n\n${chapterText || '（这一章还没有可读的文字）'}`,
+    `请完成两件事：
+1. 回应对方法想法或这段原文，像一起读书的人，具体、自然，不要泛泛夸，也不要提“根据原文”这类话。用 2-4 句中文回应。
+2. 如果你也有想标记的一句，请从上面的本章原文中逐字摘出一句（quote，不能改写或引用后文），再写一句你的想法（thought）。没有真正想标的，mark 用 null，不要硬凑。
+只返回：{"reply":"给对方的回应","mark":{"quote":"本章原文里的逐字一句","thought":"你的想法"}}
+或：{"reply":"给对方的回应","mark":null}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 120000);
+  let result;
+  try {
+    result = await chatCompletion({
+      apiKey,
+      model: state.settings.model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: userPrompt },
+      ],
+      responseFormat: { type: 'json_object' },
+      thinkingLevel: state.settings.thinkingLevel,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    window.clearTimeout(timeout);
+    if (error && error.name === 'AbortError') {
+      showToast('Char 想得有点久，这条想法还没回复');
+    } else {
+      console.warn('Book note reply failed', error);
+      showToast('Char 这次没回上这条想法，稍后再试');
+    }
+    return;
+  }
+  window.clearTimeout(timeout);
+  let parsed;
+  try {
+    parsed = parseJsonObject(result.content);
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    showToast('Char 回得有点乱，这条想法先放着');
+    return;
+  }
+  const reply = typeof parsed.reply === 'string' ? parsed.reply.trim().slice(0, 4000) : '';
+  const rawMark =
+    parsed.mark && typeof parsed.mark === 'object' && !Array.isArray(parsed.mark)
+      ? parsed.mark
+      : null;
+  let mark = null;
+  if (rawMark) {
+    const quote = collapseWhitespace(rawMark.quote || '').slice(0, 500);
+    const thought = typeof rawMark.thought === 'string' ? rawMark.thought.trim().slice(0, 2000) : '';
+    const source = collapseWhitespace(chapterText);
+    if (quote.length >= 2 && thought && source.includes(quote)) {
+      mark = { quote, thought };
+    }
+  }
+  const currentBook = getBookById(userNote.bookId);
+  if (!currentBook) return;
+  const now = nowIso();
+  const generated = [];
+  if (reply) {
+    generated.push({
+      id: newId(),
+      bookId: currentBook.id,
+      chapterIndex,
+      chapterTitle,
+      excerpt: '',
+      content: reply,
+      author: 'assistant',
+      kind: 'reply',
+      replyTo: userNote.id,
+      createdAt: now,
+    });
+  }
+  if (mark) {
+    generated.push({
+      id: newId(),
+      bookId: currentBook.id,
+      chapterIndex,
+      chapterTitle,
+      excerpt: mark.quote,
+      content: mark.thought,
+      author: 'assistant',
+      kind: 'mark',
+      createdAt: now,
+    });
+  }
+  if (!generated.length) {
+    showToast('Char 这次没有多说什么');
+    return;
+  }
+  if (!state.bookNotes.some((note) => note.id === userNote.id)) return;
+  try {
+    for (const note of generated) {
+      await putBookNote(note);
+      state.bookNotes.push(note);
+    }
+  } catch (error) {
+    console.error('Could not save Char reading reply', error);
+    showToast('Char 的回应没存下，稍后再试');
+    return;
+  }
+  updateBookNotesButton(currentBook.id);
+  if (state.phoneView === 'bookNotes' && state.bookId === currentBook.id) {
+    renderPhone();
+  }
+  const parts = [];
+  if (reply) parts.push('Char 回了你的想法');
+  if (mark) parts.push('它也标记了一句');
+  showToast(parts.join('，'));
 }
 
 async function deleteBookNote(id) {
@@ -4790,6 +5095,8 @@ async function generateReply(conversation) {
     moments: state.moments.filter(
       (moment) => !latestMomentForChat || moment.id !== latestMomentForChat.id,
     ),
+    books: state.books,
+    bookNotes: state.bookNotes,
     excludedMessageIds,
   });
   const phoneContext = buildPhoneContext({
@@ -5560,7 +5867,7 @@ function bindEvents() {
     if (state.phoneView === 'book') {
       flushBookProgress();
       state.phoneView = 'books';
-    } else if (state.phoneView === 'bookNotes') {
+    } else if (state.phoneView === 'bookNotes' || state.phoneView === 'bookToc') {
       state.phoneView = 'book';
     } else if (state.phoneView === 'compose') {
       state.phoneView = 'moments';
@@ -5579,6 +5886,23 @@ function bindEvents() {
   }
   if (refs.btnBookNoteSave) {
     refs.btnBookNoteSave.addEventListener('click', saveBookNoteFromDialog);
+  }
+  if (refs.btnReaderToc) {
+    refs.btnReaderToc.addEventListener('click', () => {
+      flushBookProgress();
+      state.phoneView = 'bookToc';
+      renderPhone();
+    });
+  }
+  if (refs.btnBookReaderNote) {
+    refs.btnBookReaderNote.addEventListener('click', openBookNoteDialog);
+  }
+  if (refs.btnBookReaderNotes) {
+    refs.btnBookReaderNotes.addEventListener('click', () => {
+      flushBookProgress();
+      state.phoneView = 'bookNotes';
+      renderPhone();
+    });
   }
   refs.phoneScreen.addEventListener('scroll', handleBookScroll);
   document.addEventListener('selectionchange', handleBookSelectionChange);

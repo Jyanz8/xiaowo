@@ -391,6 +391,15 @@
             >
               小结 <span id="memory-summary-count"></span>
             </button>
+            <button
+              class="memory-tab"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-memory-tab="books"
+            >
+              读书 <span id="memory-book-count"></span>
+            </button>
           </div>
           <input
             class="text-input memory-search"
@@ -423,6 +432,9 @@
           </section>
           <section class="memory-panel" id="memory-panel-summaries" hidden>
             <div class="memory-list" id="memory-summary-list"></div>
+          </section>
+          <section class="memory-panel" id="memory-panel-books" hidden>
+            <div class="memory-list" id="memory-book-list"></div>
           </section>
         </div>
       </div>
@@ -489,6 +501,19 @@
             <div class="phone-appbar-right" id="phone-appbar-right"></div>
           </div>
           <div class="phone-screen" id="phone-screen"></div>
+          <div class="phone-reader-bar" id="phone-reader-bar" hidden>
+            <div class="phone-reader-progress">
+              <div class="book-progress-track">
+                <div class="book-progress-fill" id="phone-reader-progress-fill"></div>
+              </div>
+              <span class="book-progress-text" id="phone-reader-progress-text">已读 0%</span>
+            </div>
+            <div class="phone-reader-actions">
+              <button class="reader-bar-btn" id="btn-reader-toc" type="button">目录</button>
+              <button class="reader-bar-btn is-primary" id="btn-book-note" type="button">记想法</button>
+              <button class="reader-bar-btn" id="btn-book-notes" type="button">本书想法 · 0</button>
+            </div>
+          </div>
         </div>
       </div>
     </dialog>

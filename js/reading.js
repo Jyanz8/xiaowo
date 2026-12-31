@@ -1,3 +1,5 @@
+import { collapseWhitespace } from './util.js';
+
 const MAX_EPUB_BYTES = 80 * 1024 * 1024;
 const MAX_CHAPTERS = 600;
 const MAX_IMAGE_DATA_URL_CHARS = 1_600_000;
@@ -71,6 +73,55 @@ export function bookProgressPercent(book) {
 export function bookChapterTitle(book, index) {
   const chapter = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
   return chapter && chapter.title ? chapter.title : '';
+}
+
+export function bookChapterPlainText(
+  book,
+  index,
+  { maxChars = 18000, focusText = '', maxFraction = 1 } = {},
+) {
+  const chapter = book && Array.isArray(book.chapters) ? book.chapters[index] : null;
+  if (!chapter) return '';
+  let text = '';
+  if (typeof document !== 'undefined') {
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:absolute;left:-100000px;top:0;width:600px;';
+    holder.innerHTML = chapter.html || '';
+    document.body.append(holder);
+    text = holder.innerText || holder.textContent || '';
+    holder.remove();
+  } else {
+    text = String(chapter.html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|h[1-6]|li|blockquote)>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+  const clean = text
+    .replace(/\r/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const query = collapseWhitespace(focusText);
+  let focusIndex = -1;
+  if (query) {
+    focusIndex = collapseWhitespace(clean).toLowerCase().indexOf(query.toLowerCase());
+  }
+  const fraction = Math.max(0, Math.min(1, Number(maxFraction) || 0));
+  let allowed = maxChars ? Math.min(clean.length, maxChars) : clean.length;
+  if (fraction < 1) {
+    const focusEnd = focusIndex >= 0 ? focusIndex + query.length + 700 : 0;
+    allowed = Math.min(
+      clean.length,
+      Math.max(Math.floor(clean.length * fraction), 900, focusEnd),
+    );
+    if (maxChars) allowed = Math.min(allowed, maxChars);
+  }
+  if (clean.length <= allowed) return clean;
+  if (focusIndex > allowed * 0.55) {
+    const start = Math.max(0, focusIndex - Math.floor(allowed * 0.35));
+    return `${clean.slice(start, start + allowed)}…`;
+  }
+  return `${clean.slice(0, allowed)}…`;
 }
 
 function mimeFromPath(path) {
