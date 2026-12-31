@@ -509,6 +509,22 @@ function normalizeMessage(raw) {
     if (typeof raw.finishReason === 'string' && raw.finishReason) {
       message.finishReason = limitText(raw.finishReason, 40);
     }
+    if (Array.isArray(raw.toolRuns)) {
+      const runs = raw.toolRuns
+        .filter((run) => run && typeof run === 'object' && typeof run.name === 'string' && run.name)
+        .slice(-20)
+        .map((run) => ({
+          name: limitText(run.name, 60),
+          arguments:
+            run.arguments && typeof run.arguments === 'object' && !Array.isArray(run.arguments)
+              ? run.arguments
+              : {},
+          result: typeof run.result === 'string' ? limitText(run.result, 2000) : '',
+          notice: typeof run.notice === 'string' ? limitText(run.notice, 200) : '',
+          createdAt: isValidIsoDate(run.createdAt) ? run.createdAt : nowIso(),
+        }));
+      if (runs.length) message.toolRuns = runs;
+    }
   }
   return message;
 }

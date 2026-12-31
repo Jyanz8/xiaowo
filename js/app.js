@@ -505,6 +505,72 @@ function buildReasoningDetails(reasoning) {
   return details;
 }
 
+const TOOL_LABELS = {
+  pin_message: '钉住原话',
+  post_moment: '发朋友圈',
+  create_countdown: '记倒计时',
+};
+
+function formatToolArgs(args) {
+  if (!args || typeof args !== 'object') return '';
+  try {
+    const text = JSON.stringify(args);
+    return text.length > 260 ? `${text.slice(0, 260)}…` : text;
+  } catch {
+    return '';
+  }
+}
+
+function buildToolTrace(runs) {
+  const list = Array.isArray(runs)
+    ? runs.filter((run) => run && typeof run.name === 'string' && run.name)
+    : [];
+  if (!list.length) return null;
+  const details = document.createElement('details');
+  details.className = 'tool-trace';
+  details.open = true;
+  const summary = document.createElement('summary');
+  summary.className = 'tool-trace-summary';
+  summary.textContent = `工具调用 · ${list.length}`;
+  details.append(summary);
+  const body = document.createElement('div');
+  body.className = 'tool-run-list';
+  for (const run of list) {
+    const item = document.createElement('div');
+    item.className = 'tool-run';
+    const head = document.createElement('div');
+    head.className = 'tool-run-head';
+    const title = document.createElement('span');
+    title.className = 'tool-run-title';
+    title.textContent = TOOL_LABELS[run.name] || '工具调用';
+    head.append(title, makeNode('code', 'tool-run-name', run.name));
+    item.append(head);
+    const argsText = formatToolArgs(run.arguments);
+    if (argsText) item.append(makeNode('div', 'tool-run-args', `参数：${argsText}`));
+    item.append(makeNode('div', 'tool-run-result', `结果：${run.result || '已执行'}`));
+    body.append(item);
+  }
+  details.append(body);
+  return details;
+}
+
+function refreshToolTraceForMessage(messageId, runs) {
+  const row = [...refs.messages.querySelectorAll('.msg')].find(
+    (element) => element.dataset.messageId === messageId,
+  );
+  if (!row) return;
+  const body = row.querySelector('.msg-body');
+  if (!body) return;
+  const oldTrace = body.querySelector('.tool-trace');
+  if (oldTrace) oldTrace.remove();
+  const trace = buildToolTrace(runs);
+  if (!trace) return;
+  const actions = body.querySelector('.msg-actions');
+  if (actions) body.insertBefore(trace, actions);
+  else body.append(trace);
+  if (state.stickToBottom) requestAnimationFrame(() => scrollToBottom(false));
+}
+
 function buildMessageElement(message, { isLast = false, anchored = false } = {}) {
   const row = document.createElement('div');
   row.className = `msg ${message.role === 'assistant' ? 'assistant' : 'user'}`;
@@ -529,6 +595,9 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
       note.textContent = notes.join(' · ');
       body.append(note);
     }
+
+    const toolTrace = buildToolTrace(message.toolRuns);
+    if (toolTrace) body.append(toolTrace);
 
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
@@ -4510,6 +4579,7 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
     ];
     const tools = buildAssistantActionTools();
     const notices = [];
+    const runs = [];
     let usedTools = false;
     for (let round = 0; round < 3; round += 1) {
       const liveConversation = state.conversations.find((item) => item.id === conversationId);
@@ -4555,6 +4625,13 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
           args && typeof args === 'object'
             ? await executeAssistantTool(call.function.name, args, conversation)
             : { result: '工具参数看不懂，没有执行。', notice: '' };
+        runs.push({
+          name: call.function.name,
+          arguments: args && typeof args === 'object' ? args : {},
+          result: outcome.result,
+          notice: outcome.notice || '',
+          createdAt: nowIso(),
+        });
         actionMessages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -4566,15 +4643,20 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
     }
     if (!usedTools) return;
     const liveConversation = state.conversations.find((item) => item.id === conversationId);
-    if (
-      !liveConversation ||
-      !liveConversation.messages.some(
+    const assistantMessage =
+      liveConversation && liveConversation.messages.find(
         (message) => message.id === assistantId && message.role === 'assistant',
-      )
-    ) {
-      return;
+      );
+    if (!liveConversation || !assistantMessage) return;
+    assistantMessage.toolRuns = [
+      ...(Array.isArray(assistantMessage.toolRuns) ? assistantMessage.toolRuns : []),
+      ...runs,
+    ].slice(-20);
+    await persistConversation(liveConversation);
+    if (state.current && state.current.id === conversationId) {
+      refreshAnchorNotes();
+      refreshToolTraceForMessage(assistantId, assistantMessage.toolRuns);
     }
-    if (state.current && state.current.id === conversationId) refreshAnchorNotes();
     if (notices.length) showToast([...new Set(notices)].join('；'));
   } finally {
     assistantActionChecks.delete(assistantId);
