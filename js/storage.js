@@ -18,7 +18,7 @@ import {
   CHAT_BACKGROUND_MAX_CHARS,
 } from './config.js';
 import { attachmentPreviewLabel } from './attachments.js';
-import { isDateOnly, isValidIsoDate, newId, nowIso } from './util.js';
+import { isDateOnly, isTimeOnly, isValidIsoDate, newId, nowIso } from './util.js';
 
 const DB_NAME = 'xiaowo';
 const DB_VERSION = 3;
@@ -525,6 +525,9 @@ function normalizeMessage(raw) {
         }));
       if (runs.length) message.toolRuns = runs;
     }
+    if (typeof raw.toolNarration === 'string' && raw.toolNarration.trim()) {
+      message.toolNarration = limitText(raw.toolNarration.trim(), 1600);
+    }
   }
   return message;
 }
@@ -676,6 +679,7 @@ function normalizeCountdown(raw) {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newId(),
     title: limitText(title, 120),
     date,
+    time: isTimeOnly(raw.time) ? raw.time : '',
     createdBy: raw.createdBy === 'assistant' ? 'assistant' : 'user',
     pinned: raw.pinned === true,
     createdAt: isValidIsoDate(raw.createdAt) ? raw.createdAt : nowIso(),

@@ -76,6 +76,10 @@ export function localDateOnly(date = new Date()) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
+export function localTimeOnly(date = new Date()) {
+  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
 export function formatClockContext(date = new Date()) {
   if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
   const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -182,10 +186,24 @@ export function isDateOnly(value) {
   );
 }
 
+export function isTimeOnly(value) {
+  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
 export function parseLocalDateOnly(value) {
   if (!isDateOnly(value)) return null;
   const [year, month, day] = value.split('-').map(Number);
   return new Date(year, month - 1, day);
+}
+
+export function parseLocalDateTime(dateOnly, timeOnly = '') {
+  const date = parseLocalDateOnly(dateOnly);
+  if (!date) return null;
+  if (isTimeOnly(timeOnly)) {
+    const [hour, minute] = timeOnly.split(':').map(Number);
+    date.setHours(hour, minute, 0, 0);
+  }
+  return date;
 }
 
 export function daysUntilDate(value, from = new Date()) {
@@ -193,6 +211,36 @@ export function daysUntilDate(value, from = new Date()) {
   if (!target) return null;
   const base = new Date(from.getFullYear(), from.getMonth(), from.getDate());
   return Math.round((target.getTime() - base.getTime()) / 86400000);
+}
+
+export function formatCountdownRemaining(dateOnly, timeOnly = '', now = new Date()) {
+  if (!isDateOnly(dateOnly)) return '';
+  if (!isTimeOnly(timeOnly)) {
+    const days = daysUntilDate(dateOnly, now);
+    if (days === null) return '';
+    if (days === 0) return '今天';
+    if (days > 0) return `还有 ${days} 天`;
+    return `已经过了 ${Math.abs(days)} 天`;
+  }
+  const target = parseLocalDateTime(dateOnly, timeOnly);
+  if (!target) return '';
+  const minute = 60000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const diff = target.getTime() - now.getTime();
+  const elapsed = Math.abs(diff);
+  const days = Math.floor(elapsed / day);
+  const hours = Math.floor((elapsed % day) / hour);
+  const minutes = Math.floor((elapsed % hour) / minute);
+  if (diff < 0) {
+    if (days > 0) return `已经过了 ${days} 天${hours ? ` ${hours} 小时` : ''}`;
+    if (hours > 0) return `已经过了 ${hours} 小时${minutes ? ` ${minutes} 分` : ''}`;
+    return '已经到了';
+  }
+  if (days > 0) return `还有 ${days} 天${hours ? ` ${hours} 小时` : ''}`;
+  if (hours > 0) return `还有 ${hours} 小时${minutes ? ` ${minutes} 分` : ''}`;
+  if (minutes > 0) return `还有 ${minutes} 分钟`;
+  return '马上到了';
 }
 
 export function fileDateStamp(date = new Date()) {

@@ -89,22 +89,25 @@ import {
   collapseWhitespace,
   customName,
   displayName,
-  daysUntilDate,
   ensureDarkColor,
   ensureLightColor,
   fileDateStamp,
+  formatCountdownRemaining,
   formatClockContext,
   formatDateOnly,
   formatFullTime,
   formatRelativeTime,
   isDarkColor,
   isDateOnly,
+  isTimeOnly,
   hexToRgba,
   localDateOnly,
+  localTimeOnly,
   mixHexColors,
   newId,
   nowIso,
   parseLocalDateOnly,
+  parseLocalDateTime,
   readableInk,
   titleFromText,
 } from './util.js';
@@ -313,6 +316,7 @@ const state = {
   momentSearch: '',
   phoneGeneration: 0,
   phoneCountdownDraftDate: '',
+  phoneCountdownDraftTime: '',
   phoneCountdownDraftTitle: '',
   phoneCountdownDraftPinned: false,
   momentCommentDrafts: {},
@@ -521,18 +525,21 @@ function formatToolArgs(args) {
   }
 }
 
-function buildToolTrace(runs) {
+function buildToolTrace(runs, narration = '') {
   const list = Array.isArray(runs)
     ? runs.filter((run) => run && typeof run.name === 'string' && run.name)
     : [];
   if (!list.length) return null;
   const details = document.createElement('details');
-  details.className = 'tool-trace';
+  details.className = 'thinking tool-trace';
   details.open = true;
   const summary = document.createElement('summary');
-  summary.className = 'tool-trace-summary';
   summary.textContent = `工具调用 · ${list.length}`;
-  details.append(summary);
+  const content = document.createElement('div');
+  content.className = 'thinking-content tool-thinking-content';
+  if (typeof narration === 'string' && narration.trim()) {
+    content.append(makeNode('div', 'tool-narration', narration.trim()));
+  }
   const body = document.createElement('div');
   body.className = 'tool-run-list';
   for (const run of list) {
@@ -550,11 +557,12 @@ function buildToolTrace(runs) {
     item.append(makeNode('div', 'tool-run-result', `结果：${run.result || '已执行'}`));
     body.append(item);
   }
-  details.append(body);
+  content.append(body);
+  details.append(summary, content);
   return details;
 }
 
-function refreshToolTraceForMessage(messageId, runs) {
+function refreshToolTraceForMessage(messageId, runs, narration = '') {
   const row = [...refs.messages.querySelectorAll('.msg')].find(
     (element) => element.dataset.messageId === messageId,
   );
@@ -563,11 +571,18 @@ function refreshToolTraceForMessage(messageId, runs) {
   if (!body) return;
   const oldTrace = body.querySelector('.tool-trace');
   if (oldTrace) oldTrace.remove();
-  const trace = buildToolTrace(runs);
+  const trace = buildToolTrace(runs, narration);
   if (!trace) return;
-  const actions = body.querySelector('.msg-actions');
-  if (actions) body.insertBefore(trace, actions);
-  else body.append(trace);
+  const thinking = [...body.children].find(
+    (element) => element.classList.contains('thinking') && !element.classList.contains('tool-trace'),
+  );
+  if (thinking) {
+    thinking.after(trace);
+  } else {
+    const bubble = body.querySelector('.bubble');
+    if (bubble) bubble.before(trace);
+    else body.prepend(trace);
+  }
   if (state.stickToBottom) requestAnimationFrame(() => scrollToBottom(false));
 }
 
@@ -585,6 +600,8 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
     bubble.className = 'bubble markdown';
     bubble.innerHTML = renderMarkdown(message.content);
     if (reasoningDetails) body.append(reasoningDetails);
+    const toolTrace = buildToolTrace(message.toolRuns, message.toolNarration);
+    if (toolTrace) body.append(toolTrace);
     body.append(bubble);
 
     const notes = messageNotes(message);
@@ -595,9 +612,6 @@ function buildMessageElement(message, { isLast = false, anchored = false } = {})
       note.textContent = notes.join(' · ');
       body.append(note);
     }
-
-    const toolTrace = buildToolTrace(message.toolRuns);
-    if (toolTrace) body.append(toolTrace);
 
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
@@ -1244,13 +1258,22 @@ function applyAppearance() {
   set('--theme-user-bubble-ink', readableInk(userBubble, '#3d2d28', '#fffaf4'));
   set('--theme-ai-bubble', aiBubble);
   set('--theme-ai-ink', readableInk(aiBubble, '#3e3430', '#fffaf4'));
-  set('--theme-ai-muted', aiDark ? '#eadbd0' : '#5f5049');
+  set(
+    '--theme-ai-muted',
+    aiDark ? mixHexColors('#ffffff', accent, 0.35) : mixHexColors('#5f5049', accentDeep, 0.35),
+  );
   set(
     '--theme-ai-border',
     aiDark ? 'rgba(255,255,255,0.18)' : mixHexColors(aiBubble, accent, 0.2),
   );
-  set('--theme-ai-code-bg', aiDark ? 'rgba(255,255,255,0.15)' : 'rgba(142,80,75,0.08)');
-  set('--theme-ai-code-ink', aiDark ? '#ffe8d8' : '#6f3935');
+  set(
+    '--theme-ai-code-bg',
+    aiDark ? 'rgba(255,255,255,0.15)' : hexToRgba(accent, 0.08),
+  );
+  set(
+    '--theme-ai-code-ink',
+    aiDark ? mixHexColors('#ffffff', accent, 0.25) : accentDeep,
+  );
   set('--theme-ai-link', aiDark ? mixHexColors(accent, '#ffffff', 0.35) : accentDeep);
   set(
     '--theme-ai-table-bg',
@@ -1268,6 +1291,8 @@ function applyAppearance() {
   set('--phone-bg-light', phoneLight);
   set('--phone-glow', hexToRgba(mixHexColors(phoneBase, '#ffd7b0', 0.65), 0.55));
   set('--phone-deep', hexToRgba(mixHexColors(phoneBase, '#160d14', 0.45), 0.45));
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) themeMeta.setAttribute('content', appBackground);
   if (refs.phoneDisplay) {
     const phoneImage = settings.phoneBackgroundImage || '';
     if (phoneImage) {
@@ -2234,21 +2259,35 @@ function formatPhoneDate(value) {
   return `${date.getMonth() + 1}月${date.getDate()}日 · 星期${weekdays[date.getDay()]}`;
 }
 
-function countdownDaysLabel(value) {
-  const days = daysUntilDate(value);
-  if (days === null) return '';
-  if (days === 0) return '今天';
-  if (days > 0) return `还有 ${days} 天`;
-  return `已经过了 ${Math.abs(days)} 天`;
+function countdownDateLabel(item) {
+  return item && item.time ? `${item.date} ${item.time}` : item ? item.date : '';
+}
+
+function countdownRemainingLabel(item) {
+  if (!item) return '';
+  return formatCountdownRemaining(item.date, item.time || '');
+}
+
+function countdownIsUpcoming(item, now = new Date()) {
+  if (!item) return false;
+  const target = parseLocalDateTime(item.date, item.time || '');
+  if (!target) return false;
+  if (!item.time) {
+    const today = localDateOnly(now);
+    return item.date >= today;
+  }
+  return target.getTime() >= now.getTime();
 }
 
 function compareCountdownsForDisplay(left, right) {
-  const today = localDateOnly();
-  const leftUpcoming = left.date >= today;
-  const rightUpcoming = right.date >= today;
+  const now = new Date();
+  const leftUpcoming = countdownIsUpcoming(left, now);
+  const rightUpcoming = countdownIsUpcoming(right, now);
   if (leftUpcoming !== rightUpcoming) return leftUpcoming ? -1 : 1;
-  if (leftUpcoming) return String(left.date).localeCompare(String(right.date));
-  return String(right.date).localeCompare(String(left.date));
+  const leftKey = `${left.date} ${left.time || '00:00'}`;
+  const rightKey = `${right.date} ${right.time || '00:00'}`;
+  if (leftUpcoming) return leftKey.localeCompare(rightKey);
+  return rightKey.localeCompare(leftKey);
 }
 
 function openPhoneApp(appId) {
@@ -2269,6 +2308,7 @@ function openPhoneApp(appId) {
     state.phoneCountdownDraftTitle = '';
     state.phoneCountdownDraftPinned = false;
     state.phoneCountdownDraftDate = localDateOnly();
+    state.phoneCountdownDraftTime = localTimeOnly();
   }
   state.phoneView = appId;
   renderPhone();
@@ -2385,7 +2425,7 @@ function renderPhoneHome() {
         makeNode(
           'span',
           'desktop-card-date',
-          `${item.date} · ${countdownDaysLabel(item.date)}`,
+          `${countdownDateLabel(item)} · ${countdownRemainingLabel(item)}`,
         ),
       );
       row.addEventListener('click', () => openPhoneApp('countdowns'));
@@ -3240,7 +3280,11 @@ function renderCalendarView() {
       event.type = 'button';
       event.append(
         makeNode('span', '', item.title),
-        makeNode('span', 'phone-calendar-event-days', countdownDaysLabel(item.date)),
+        makeNode(
+          'span',
+          'phone-calendar-event-days',
+          `${item.time ? `${item.time} · ` : ''}${countdownRemainingLabel(item)}`,
+        ),
       );
       event.addEventListener('click', () => {
         state.phoneView = 'countdowns';
@@ -3338,6 +3382,7 @@ async function deletePeriodForDate(date) {
 
 function openCountdownForDate(date) {
   state.phoneCountdownDraftDate = isDateOnly(date) ? date : localDateOnly();
+  state.phoneCountdownDraftTime = localTimeOnly();
   state.phoneCountdownDraftTitle = '';
   state.phoneCountdownDraftPinned = false;
   state.phoneView = 'countdowns';
@@ -3369,6 +3414,17 @@ function renderCountdownsView() {
   dateInput.addEventListener('change', () => {
     state.phoneCountdownDraftDate = dateInput.value;
   });
+  const timeInput = makeNode('input', 'text-input');
+  timeInput.id = 'phone-countdown-time';
+  timeInput.type = 'time';
+  timeInput.value = isTimeOnly(state.phoneCountdownDraftTime)
+    ? state.phoneCountdownDraftTime
+    : localTimeOnly();
+  timeInput.title = '具体时间';
+  timeInput.setAttribute('aria-label', '倒计时具体时间');
+  timeInput.addEventListener('change', () => {
+    state.phoneCountdownDraftTime = timeInput.value;
+  });
   const pinRow = makeNode('label', 'phone-check-row');
   const pinInput = makeNode('input');
   pinInput.id = 'phone-countdown-pinned';
@@ -3382,7 +3438,7 @@ function renderCountdownsView() {
   addButton.id = 'phone-countdown-add';
   addButton.type = 'button';
   addButton.addEventListener('click', () => addCountdownFromForm());
-  form.append(titleInput, dateInput, pinRow, addButton);
+  form.append(titleInput, dateInput, timeInput, pinRow, addButton);
   screen.append(form);
 
   const list = makeNode('div', 'phone-countdown-list');
@@ -3399,7 +3455,7 @@ function renderCountdownsView() {
         makeNode(
           'div',
           'phone-countdown-meta',
-          `${item.date} · ${countdownDaysLabel(item.date)} · ${item.createdBy === 'assistant' ? '它设的' : '你设的'}`,
+          `${countdownDateLabel(item)} · ${countdownRemainingLabel(item)} · ${item.createdBy === 'assistant' ? '它设的' : '你设的'}`,
         ),
       );
       const actions = makeNode('div', 'phone-countdown-actions');
@@ -3420,6 +3476,7 @@ function renderCountdownsView() {
 async function addCountdownFromForm() {
   const title = (state.phoneCountdownDraftTitle || '').trim();
   const date = state.phoneCountdownDraftDate;
+  const time = state.phoneCountdownDraftTime;
   if (!title) {
     showToast('先写个标题');
     return;
@@ -3428,10 +3485,15 @@ async function addCountdownFromForm() {
     showToast('选个日期');
     return;
   }
+  if (!isTimeOnly(time)) {
+    showToast('选个具体时间');
+    return;
+  }
   const countdown = {
     id: newId(),
     title: title.slice(0, 100),
     date,
+    time,
     createdBy: 'user',
     pinned: Boolean(state.phoneCountdownDraftPinned),
     createdAt: nowIso(),
@@ -3447,6 +3509,7 @@ async function addCountdownFromForm() {
   state.countdowns.push(countdown);
   state.phoneCountdownDraftTitle = '';
   state.phoneCountdownDraftDate = localDateOnly();
+  state.phoneCountdownDraftTime = localTimeOnly();
   state.phoneCountdownDraftPinned = false;
   showToast('记下了');
   renderPhone();
@@ -4517,13 +4580,15 @@ async function executeAssistantTool(name, args, conversation) {
   if (name === 'create_countdown') {
     const title = typeof args.title === 'string' ? args.title.trim() : '';
     const date = typeof args.date === 'string' ? args.date.trim() : '';
-    if (!title || !isDateOnly(date)) {
-      return { result: '倒计时的标题或日期不完整，没有记。', notice: '' };
+    const time = typeof args.time === 'string' ? args.time.trim() : '';
+    if (!title || !isDateOnly(date) || !isTimeOnly(time)) {
+      return { result: '倒计时的标题、日期或具体时间不完整，没有记。', notice: '' };
     }
     const countdown = {
       id: newId(),
       title: title.slice(0, 100),
       date,
+      time,
       createdBy: 'assistant',
       pinned: args.pinned === true,
       createdAt: nowIso(),
@@ -4536,7 +4601,7 @@ async function executeAssistantTool(name, args, conversation) {
       return { result: '倒计时没记上。', notice: '' };
     }
     state.countdowns.push(countdown);
-    return { result: `已经记下倒计时：${title}（${date}）。`, notice: '它记了一个倒计时' };
+    return { result: `已经记下倒计时：${title}（${date} ${time}）。`, notice: '它记了一个倒计时' };
   }
   return { result: '没有这个动作。', notice: '' };
 }
@@ -4580,6 +4645,7 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
     const tools = buildAssistantActionTools();
     const notices = [];
     const runs = [];
+    const narrations = [];
     let usedTools = false;
     for (let round = 0; round < 3; round += 1) {
       const liveConversation = state.conversations.find((item) => item.id === conversationId);
@@ -4605,6 +4671,9 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
         break;
       }
       if (!result.toolCalls.length) break;
+      const explanation =
+        typeof result.message.content === 'string' ? result.message.content.trim() : '';
+      if (explanation) narrations.push(explanation);
       const assistantTurn = {
         role: 'assistant',
         content: typeof result.message.content === 'string' ? result.message.content : null,
@@ -4652,10 +4721,20 @@ async function runAssistantActionCheck({ conversationId, assistantId, transcript
       ...(Array.isArray(assistantMessage.toolRuns) ? assistantMessage.toolRuns : []),
       ...runs,
     ].slice(-20);
+    if (narrations.length) {
+      const existing =
+        typeof assistantMessage.toolNarration === 'string' ? assistantMessage.toolNarration : '';
+      const merged = [existing, ...narrations].filter(Boolean).join('\n').trim();
+      assistantMessage.toolNarration = merged.slice(0, 1600);
+    }
     await persistConversation(liveConversation);
     if (state.current && state.current.id === conversationId) {
       refreshAnchorNotes();
-      refreshToolTraceForMessage(assistantId, assistantMessage.toolRuns);
+      refreshToolTraceForMessage(
+        assistantId,
+        assistantMessage.toolRuns,
+        assistantMessage.toolNarration || '',
+      );
     }
     if (notices.length) showToast([...new Set(notices)].join('；'));
   } finally {

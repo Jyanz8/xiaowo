@@ -1,8 +1,9 @@
 import { MOMENT_FRESH_MS } from './config.js';
 import {
   collapseWhitespace,
-  daysUntilDate,
+  formatCountdownRemaining,
   formatDateOnly,
+  isTimeOnly,
   localDateOnly,
   parseLocalDateOnly,
 } from './util.js';
@@ -31,6 +32,7 @@ function normalizeAction(raw) {
       type: 'countdown',
       title: title.slice(0, 100),
       date,
+      time: isTimeOnly(raw.time) ? raw.time : '',
       pinned: raw.pinned === true,
     };
   }
@@ -100,7 +102,7 @@ export function buildActionPrompt(today = localDateOnly()) {
 可用动作：
 - pin：把一句原话钉成锚，quote 必须是当前或以前消息里的原话；你觉得它值得永远留下来时再用。
 - moment：你自己发一条朋友圈，text 是第一人称的短句；你突然想分享时再用。
-- countdown：帮对方记一个日子，title 是短标题，date 是 YYYY-MM-DD，可选 "pinned":true 放到桌面卡片。
+- countdown：帮对方记一个日子，title 是短标题，date 是 YYYY-MM-DD，time 是 HH:mm（24 小时制），可选 "pinned":true 放到桌面卡片。
 动作块只在确实想做时出现，不要每轮都用；一次最多一个块，块里可以是一个数组。不要在正文里提到这个块。`;
 }
 
@@ -153,12 +155,16 @@ export function buildAssistantActionTools() {
           properties: {
             title: { type: 'string', description: '短标题。' },
             date: { type: 'string', description: '日期，必须是 YYYY-MM-DD。' },
+            time: {
+              type: 'string',
+              description: '具体时间，必须是 HH:mm（24 小时制，本地时间）。',
+            },
             pinned: {
               type: 'boolean',
               description: '是否放到小手机桌面卡片。',
             },
           },
-          required: ['title', 'date'],
+          required: ['title', 'date', 'time'],
         },
       },
     },
@@ -169,6 +175,8 @@ export function buildActionCheckPrompt(today = localDateOnly()) {
   return `你刚刚和对方聊完。你可以用小手机里的工具做一点小动作，但绝大多数时候不需要做任何事。
 只有真的想钉住一句原话、真的想发一条朋友圈，或确定要帮对方记一个倒计时时，才调用对应工具。
 一次最多每个动作调用一次；没有想做的就不要调用工具。工具会真实写入，不要编造工具结果，也不要用普通回复代替工具调用。
+调用任何工具之前，先用一句自然、简短的中文说明你准备做什么；这句说明放在本轮 assistant 的 content 里，然后紧接着发起 tool_calls。不要只说明而不调用工具，也不要在没有工具调用时写这段说明。
+记倒计时必须同时给出具体日期和具体时间：date 是 YYYY-MM-DD，time 是 HH:mm（24 小时制，本地时间）。
 今天日期：${today}。`;
 }
 
@@ -231,6 +239,8 @@ export function buildPhoneContext({
   latestMoment = null,
   today = localDateOnly(),
 } = {}) {
+  const todayReference = parseLocalDateOnly(today) || new Date();
+  const now = localDateOnly() === today ? new Date() : todayReference;
   const sections = [];
   const recentPeriods = [...periods]
     .filter((period) => period && period.startDate)
@@ -255,16 +265,9 @@ export function buildPhoneContext({
   ].slice(0, 8);
   if (upcomingCountdowns.length) {
     const lines = upcomingCountdowns.map((item) => {
-      const diff = daysUntilDate(item.date, parseLocalDateOnly(today) || new Date());
-      const when =
-        diff === null
-          ? ''
-          : diff === 0
-            ? '今天'
-            : diff > 0
-              ? `还有 ${diff} 天`
-              : `已经过了 ${Math.abs(diff)} 天`;
-      return `- ${item.date} ${item.title}${when ? `（${when}）` : ''}`;
+      const when = formatCountdownRemaining(item.date, item.time, now);
+      const whenText = item.time ? `${item.date} ${item.time}` : item.date;
+      return `- ${whenText} ${item.title}${when ? `（${when}）` : ''}`;
     });
     sections.push(`【倒计时】\n${lines.join('\n')}`);
   }
